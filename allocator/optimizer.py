@@ -90,10 +90,9 @@ def category_moves(conf, schools, allocations):
                for r in schools for cat in CATEGORIES) // 2
 
 
-def solve(conf: Conference, scope='initial', time_limit=30.0):
+def build_model(conf: Conference, scope='initial'):
+    """Shared structural constraints for baseline and quality optimization."""
     from ortools.sat.python import cp_model
-    if time_limit <= 0:
-        raise ValueError('Time limit must be positive')
     for rule, expected in SUPPORTED.items():
         if conf.rules.get(rule) != expected:
             raise ValueError(f'Unsupported rule for this prototype: {rule} (requires {expected})')
@@ -130,6 +129,14 @@ def solve(conf: Conference, scope='initial', time_limit=30.0):
                 model.add(var == 0).only_enforce_if(used.Not())
     for c in conf.committees:
         model.add(sum(x[r.school, c.name] for r in schools) <= c.positions)
+    return model, schools, x, deviations
+
+
+def solve(conf: Conference, scope='initial', time_limit=30.0):
+    from ortools.sat.python import cp_model
+    if time_limit <= 0:
+        raise ValueError('Time limit must be positive')
+    model, schools, x, deviations = build_model(conf, scope)
     model.minimize(sum(deviations))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit

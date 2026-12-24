@@ -1,0 +1,281 @@
+"""Draft quality optimization; all scores and weights are experimental.
+
+Never writes to a workbook or releases assignments. Special requests,
+registration changes and previous-round locks are not implemented here.
+"""
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic
+
+from .ingestion import load_conference
+from .validation import validate
+from .optimizer import build_model, check_solution, category_moves, select_registrations, solve
+from .models import CATEGORIES
+
+SCALE = 10_000  # basis points (100.00%)
+WEIGHTS = (45, 20, 25, 10)  # average preference, worst school, diversity, balance
+QUALITY_RULES = {
+    'Count JCC sides separately for diversity': 'Yes',
+    'Committee diversity vs. rankings': 'Balanced',
+    'Preference satisfaction vs. fairness': 'Balanced',
+    'Committee occupancy': 'Balanced',
+    'Earlier registration priority': 'Tie-breaker only',
+    'Score preferences by': 'Delegate',
+}
+
+
+def preference_points(registration, committee):
+    """100, 80, 60, 40, 20, then a floor of 10; unranked = 5."""
+    target = (committee.jcc_group or committee.name).casefold()
+    names = [name.casefold() for name in registration.rankings[committee.category]]
+    if target not in names:
+        return 5
+    return max(10, 100 - 20 * names.index(target))
+
+
+def diversity_denominator(conf, school):
+    # Upper bound, not necessarily achievable (e.g. because of JCC pairing).
+    return max(1, min(school.total, sum(bool(school.quotas[c.category])
+                                        for c in conf.committees)))
+
+
+def priority_order(conf, schools):
+    def key(r):
+        phase = next(p for p in conf.phases if p.start <= r.timestamp.date() <= p.end)
+        return phase.priority, r.timestamp, r.school.casefold()
+    return sorted(schools, key=key)
+
+
+def metrics(conf, schools, allocation):
+    """Independent integer arithmetic matching the solver's quality terms."""
+    people = {c.name: sum(allocation.get((r.school, c.name), 0) for r in schools)
+              * c.delegates_per_position for c in conf.committees}
+    cat_people = {cat: sum(people[c.name] for c in conf.committees if c.category == cat)
+                  for cat in CATEGORIES}
+    cat_cap = {cat: sum(c.capacity for c in conf.committees if c.category == cat)
+               for cat in CATEGORIES}
+    raw = {}
+    prefs, diversity, balance = [], [], []
+    for r in schools:
+        raw[r.school] = sum(allocation.get((r.school, c.name), 0) * c.delegates_per_position
+                            * preference_points(r, c) for c in conf.committees)
+        prefs.append(raw[r.school] * 100 // r.total)
+        diversity.append(sum(allocation.get((r.school, c.name), 0) > 0 for c in conf.committees)
+                         * SCALE // diversity_denominator(conf, r))
+    for c in conf.committees:
+        diff = abs(cat_cap[c.category] * people[c.name] - c.capacity * cat_people[c.category])
+        balance.append(SCALE - diff * SCALE // (c.capacity * cat_cap[c.category]))
+    n, m = len(schools), len(conf.committees)
+    a, b, d, e = WEIGHTS
+    objective = a*m*sum(prefs) + b*n*m*min(prefs) + d*m*sum(diversity) + e*n*sum(balance)
+    return {
+        'preference': sum(prefs)/n/100,
+        'worst_school': min(prefs)/100,
+        'diversity': sum(diversity)/n/100,
+        'occupancy_balance': sum(balance)/m/100,
+        'quality': objective/(n*m*SCALE),
+        'objective': objective,
+        'raw_preferences': raw,
+        'people': people,
+        'category_moves': category_moves(conf, schools, allocation),
+    }
+
+
+@dataclass
+class QualityResult:
+    status: str
+    allocations: dict
+    moved: int | None = None
+    category_proven: bool = False
+    quality_proven: bool = False
+    ties_completed: int = 0
+    total_ties: int = 0
+
+
+def solve_quality(conf, scope='initial', time_limit=60.0):
+    """One shared time budget; preserve feasible incumbent if a stage times out."""
+    from ortools.sat.python import cp_model
+    if time_limit <= 0:
+        raise ValueError('Time limit must be positive')
+    for name, expected in QUALITY_RULES.items():
+        if conf.rules.get(name) != expected:
+            raise ValueError(f'Unsupported quality rule: {name} (requires {expected})')
+    deadline = monotonic() + time_limit
+    model, schools, x, deviations = build_model(conf, scope)
+    n, m = len(schools), len(conf.committees)
+    ordered = priority_order(conf, schools)
+
+    def run(objective, minimize=False, hint=None):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return 'UNKNOWN', None
+        if minimize:
+            model.minimize(objective)
+        else:
+            model.maximize(objective)
+        model.clear_hints()
+        if hint is not None:
+            for key, var in x.items():
+                model.add_hint(var, hint[key])
+        solver = cp_model.CpSolver()
+        solver.parameters.max_time_in_seconds = remaining
+        solver.parameters.num_search_workers = 1
+        solver.parameters.random_seed = 42
+        status = solver.solve(model)
+        name = solver.status_name(status)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return name, None
+        allocation = {key: int(solver.value(var)) for key, var in x.items()}
+        violations = check_solution(conf, schools, allocation)
+        if violations:
+            raise RuntimeError('Independent constraint checks failed: ' + '; '.join(violations))
+        return name, allocation
+
+    status, best = run(sum(deviations), minimize=True)
+    if best is None:
+        return QualityResult(status, {})
+    moved = category_moves(conf, schools, best)
+    # Zero has a trivial lower bound, even if CP-SAT reports FEASIBLE.
+    category_proven = status == 'OPTIMAL' or moved == 0
+    result = QualityResult('FEASIBLE', best, moved, category_proven, total_ties=n)
+    if not category_proven:
+        return result
+    model.add(sum(deviations) == 2*moved)
+
+    # Exact floor division expressed as linear inequalities; the denominator
+    # is always a positive constant. Avoids nonlinear integer division.
+    def floor_ratio(target, numerator, denominator):
+        model.add(denominator*target <= numerator)
+        model.add(denominator*target >= numerator - denominator + 1)
+
+    prefs, diversity, balance, raw = [], [], [], {}
+    people = {c.name: sum(x[r.school, c.name] for r in schools)*c.delegates_per_position
+              for c in conf.committees}
+    for i, r in enumerate(schools):
+        raw_score = sum(x[r.school, c.name]*c.delegates_per_position*preference_points(r, c)
+                        for c in conf.committees)
+        raw_var = model.new_int_var(0, 100*r.total, f'raw_pref_{i}')
+        model.add(raw_var == raw_score)
+        raw[r.school] = raw_var
+        score = model.new_int_var(0, SCALE, f'pref_{i}')
+        floor_ratio(score, 100*raw_var, r.total)
+        prefs.append(score)
+        present = []
+        for j, c in enumerate(conf.committees):
+            used = model.new_bool_var(f'present_{i}_{j}')
+            model.add(x[r.school, c.name] >= 1).only_enforce_if(used)
+            model.add(x[r.school, c.name] == 0).only_enforce_if(used.Not())
+            present.append(used)
+        div = model.new_int_var(0, SCALE, f'diversity_{i}')
+        count = model.new_int_var(0, diversity_denominator(conf, r), f'count_{i}')
+        model.add(count == sum(present))
+        floor_ratio(div, SCALE*count, diversity_denominator(conf, r))
+        diversity.append(div)
+    worst = model.new_int_var(0, SCALE, 'worst_school')
+    model.add_min_equality(worst, prefs)
+    for j, c in enumerate(conf.committees):
+        capacity = sum(k.capacity for k in conf.committees if k.category == c.category)
+        assigned = sum(people[k.name] for k in conf.committees if k.category == c.category)
+        bound = capacity*c.capacity
+        diff = model.new_int_var(0, bound, f'occupancy_diff_{j}')
+        model.add_abs_equality(diff, capacity*people[c.name]-c.capacity*assigned)
+        gap = model.new_int_var(0, SCALE, f'occupancy_gap_{j}')
+        floor_ratio(gap, diff*SCALE, bound)
+        balance.append(SCALE-gap)
+    a, b, d, e = WEIGHTS
+    objective = a*m*sum(prefs)+b*n*m*worst+d*m*sum(diversity)+e*n*sum(balance)
+    status, candidate = run(objective, hint=best)
+    if candidate is None:
+        if status in ('MODEL_INVALID', 'INFEASIBLE'):
+            raise RuntimeError(f'Quality stage unexpectedly returned {status}')
+        return result
+    before = metrics(conf, schools, best)['objective']
+    after = metrics(conf, schools, candidate)['objective']
+    if after >= before:
+        best = candidate
+        result.allocations = best
+    elif status == 'OPTIMAL':
+        raise RuntimeError('Quality optimum contradicts feasible incumbent')
+    if status != 'OPTIMAL':
+        return result
+    result.quality_proven = True
+    model.add(objective == after)
+
+    # Lexicographic priority: earlier school's preference score first. Only
+    # after the full quality optimum is proven. Do not degrade it to break ties.
+    for school in ordered:
+        status, candidate = run(raw[school.school], hint=best)
+        if status in ('MODEL_INVALID', 'INFEASIBLE'):
+            raise RuntimeError(f'Tie-break stage unexpectedly returned {status}')
+        if candidate is not None:
+            if metrics(conf, schools, candidate)['objective'] != after:
+                raise RuntimeError('Tie-break changed the proven quality score')
+            incumbent_score = metrics(conf, schools, best)['raw_preferences'][school.school]
+            new_score = metrics(conf, schools, candidate)['raw_preferences'][school.school]
+            if status == 'OPTIMAL' and new_score < incumbent_score:
+                raise RuntimeError('Tie-break optimum contradicts incumbent')
+            if new_score >= incumbent_score:
+                best = candidate
+                result.allocations = best
+        if status != 'OPTIMAL':
+            break
+        score = metrics(conf, schools, best)['raw_preferences'][school.school]
+        model.add(raw[school.school] == score)
+        result.ties_completed += 1
+    if result.ties_completed == n:
+        result.status = 'OPTIMAL'
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Compare baseline and quality-optimized draft allocations')
+    parser.add_argument('workbook', type=Path)
+    parser.add_argument('--scope', choices=('initial', 'all'), default='initial')
+    parser.add_argument('--time-limit', type=float, default=60.0, help='Total quality solver seconds')
+    parser.add_argument('--compare', action='store_true', help='Also run separate feasibility baseline')
+    args = parser.parse_args()
+    try:
+        conf, errors, warnings = validate(load_conference(args.workbook))
+        if errors:
+            for error in errors:
+                print('ERROR:', error)
+            return 1
+        for warning in warnings:
+            print('WARNING:', warning)
+        print('DRAFT ONLY — rankings applied; comments, changes and release locks NOT applied.')
+        print('Scope:', args.scope, '(all = simultaneous experiment, not late-round allocation)')
+        schools = select_registrations(conf, args.scope)
+        result = solve_quality(conf, args.scope, args.time_limit)
+        print('Overall solver status:', result.status)
+        if not result.allocations:
+            print('Proven infeasible.' if result.status == 'INFEASIBLE' else 'No valid solution established; not proof of infeasibility.')
+            return 2 if result.status == 'INFEASIBLE' else 3
+        print('Schools:', len(schools), '| Requested delegates:', sum(r.total for r in schools))
+        print('Category reallocations:', result.moved, '| Minimum proven:', result.category_proven)
+        print('Quality optimum proven:', result.quality_proven)
+        print(f'Registration priority stages proven: {result.ties_completed}/{result.total_ties}')
+        print('Independent constraint checks: PASS')
+        q = metrics(conf, schools, result.allocations)
+        base = None
+        if args.compare:
+            b = solve(conf, args.scope, args.time_limit)
+            if b.allocations:
+                base = metrics(conf, schools, b.allocations)
+                print('Separate baseline category reallocations:', base['category_moves'])
+        print(f'\n{"Metric":27} {"Baseline":>12} {"Quality draft":>15}')
+        for key in ('preference', 'worst_school', 'diversity', 'occupancy_balance', 'quality'):
+            old = f'{base[key]:.2f}' if base else '--'
+            print(f'{key:27} {old:>12} {q[key]:15.2f}')
+        print('\nCommittee occupancy:')
+        for c in conf.committees:
+            print(f'{c.name:24} {q["people"][c.name]:3}/{c.capacity:<3} people')
+        print('No assignments released or workbook changes made.')
+        return 0
+    except (OSError, ValueError, KeyError, StopIteration, RuntimeError) as exc:
+        print('ERROR:', exc)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
