@@ -1,6 +1,7 @@
 """First-round or all-registration sandbox: feasibility and category fit only.
 
 No release, position IDs, special requests, or registration changes are applied.
+The shared model optionally accepts fixed lower bounds for round simulations.
 """
 import argparse
 from collections import defaultdict
@@ -90,7 +91,7 @@ def category_moves(conf, schools, allocations):
                for r in schools for cat in CATEGORIES) // 2
 
 
-def build_model(conf: Conference, scope='initial'):
+def build_model(conf: Conference, scope='initial', *, schools=None, locked_counts=None):
     """Shared structural constraints for baseline and quality optimization."""
     from ortools.sat.python import cp_model
     for rule, expected in SUPPORTED.items():
@@ -98,7 +99,7 @@ def build_model(conf: Conference, scope='initial'):
             raise ValueError(f'Unsupported rule for this prototype: {rule} (requires {expected})')
     if any(ch.status == 'Confirmed' for ch in conf.changes):
         raise ValueError('Confirmed changes exist. This baseline cannot apply them yet.')
-    schools = select_registrations(conf, scope)
+    schools = select_registrations(conf, scope) if schools is None else schools
     if not schools:
         raise ValueError('No confirmed registrations in selected scope')
     model = cp_model.CpModel()
@@ -129,6 +130,10 @@ def build_model(conf: Conference, scope='initial'):
                 model.add(var == 0).only_enforce_if(used.Not())
     for c in conf.committees:
         model.add(sum(x[r.school, c.name] for r in schools) <= c.positions)
+    for key, count in (locked_counts or {}).items():
+        if key not in x or type(count) is not int or count < 0:
+            raise ValueError(f'Invalid locked count: {key}: {count}')
+        model.add(x[key] >= count)
     return model, schools, x, deviations
 
 

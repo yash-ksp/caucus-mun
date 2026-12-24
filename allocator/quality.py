@@ -1,7 +1,8 @@
 """Draft quality optimization; all scores and weights are experimental.
 
-Never writes to a workbook or releases assignments. Special requests,
-registration changes and previous-round locks are not implemented here.
+Never writes to a workbook or releases assignments. The lifecycle simulation
+can supply prior-round committee counts as lower bounds. Special requests
+and registration changes remain unsupported.
 """
 import argparse
 from dataclasses import dataclass
@@ -93,7 +94,7 @@ class QualityResult:
     total_ties: int = 0
 
 
-def solve_quality(conf, scope='initial', time_limit=60.0):
+def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None):
     """One shared time budget; preserve feasible incumbent if a stage times out."""
     from ortools.sat.python import cp_model
     if time_limit <= 0:
@@ -102,7 +103,7 @@ def solve_quality(conf, scope='initial', time_limit=60.0):
         if conf.rules.get(name) != expected:
             raise ValueError(f'Unsupported quality rule: {name} (requires {expected})')
     deadline = monotonic() + time_limit
-    model, schools, x, deviations = build_model(conf, scope)
+    model, schools, x, deviations = build_model(conf, scope, schools=schools, locked_counts=locked_counts)
     n, m = len(schools), len(conf.committees)
     ordered = priority_order(conf, schools)
 
@@ -128,6 +129,8 @@ def solve_quality(conf, scope='initial', time_limit=60.0):
             return name, None
         allocation = {key: int(solver.value(var)) for key, var in x.items()}
         violations = check_solution(conf, schools, allocation)
+        violations += [f'Locked count violated: {key}' for key, count in (locked_counts or {}).items()
+                       if allocation.get(key, 0) < count]
         if violations:
             raise RuntimeError('Independent constraint checks failed: ' + '; '.join(violations))
         return name, allocation

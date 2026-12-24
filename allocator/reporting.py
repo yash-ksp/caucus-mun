@@ -1,8 +1,8 @@
 """Generate draft position assignments and Excel reports from the quality solver.
 
-No release, state persistence, request interpretation, or changes are applied.
-Position IDs are derived from committee order; they are draft IDs only until
-persistent inventory is implemented. Never use these IDs across edited inputs.
+No real release, request interpretation, or changes are applied. Reports can
+accept exact position rows from a frozen-input round simulation. Position IDs
+are derived from committee order. Never use these IDs across edited inputs.
 """
 import argparse
 from collections import Counter
@@ -125,11 +125,17 @@ def _table(wb, name, headers, rows, widths, numeric_formats=None):
     return ws
 
 
-def build_report(conf, schools, result, scope):
+def build_report(conf, schools, result, scope, *, rows=None, locked_ids=()):
     """Build a new workbook; all tables are derived from one validated inventory."""
     if result.status not in ('OPTIMAL', 'FEASIBLE') or not result.allocations:
         raise ValueError('Cannot export without a valid feasible allocation')
-    rows = assign_positions(conf, schools, result.allocations)
+    simulation = rows is not None
+    if rows is None:
+        rows = assign_positions(conf, schools, result.allocations)
+    errors = check_solution(conf, schools, result.allocations) + check_positions(conf, schools, result.allocations, rows)
+    if errors:
+        raise ValueError('Invalid report allocation: ' + '; '.join(errors))
+    locked_ids = set(locked_ids)
     q = metrics(conf, schools, result.allocations)
     if result.moved != q['category_moves']:
         raise ValueError('Solver and independent category deviation disagree')
@@ -140,7 +146,7 @@ def build_report(conf, schools, result, scope):
     registered = sum(r.total for r in schools)
     summary = [
         ('Conference', conf.name), ('Status', 'DRAFT — NOT RELEASED'),
-        ('Scope', 'Initial round' if scope == 'initial' else 'All registrations — simultaneous experiment, NOT late-round allocation'),
+        ('Scope', scope if simulation else ('Initial round' if scope == 'initial' else 'All registrations — simultaneous experiment, NOT late-round allocation')),
         ('Solver status', result.status), ('Category minimum proven', str(result.category_proven)),
         ('Quality optimum proven', str(result.quality_proven)),
         ('Registration priority stages proven', f'{result.ties_completed}/{result.total_ties}'),
@@ -157,8 +163,8 @@ def build_report(conf, schools, result, scope):
         ('Committee diversity /100', round(q['diversity'], 2)),
         ('Occupancy balance /100', round(q['occupancy_balance'], 2)),
         ('Combined quality /100', round(q['quality'], 2)),
-        ('Limitations', 'Registration comments, amendments, withdrawals, manual reservations and prior release locks are NOT applied.'),
-        ('Position IDs', 'Draft IDs depend on committee order; not persistent across edited inputs.'),
+        ('Limitations', 'SIMULATION ONLY: prior simulated locks applied; comments, changes and manual reservations NOT applied.' if simulation else 'Registration comments, amendments, withdrawals, manual reservations and prior release locks are NOT applied.'),
+        ('Position IDs', 'Stable within this frozen workbook simulation only; do not edit the source.' if simulation else 'Draft IDs depend on committee order; not persistent across edited inputs.'),
         ('Usage', 'Review only. Do not distribute as confirmed assignments.'),
     ]
     ws = _table(wb, 'Draft Overview', ['Metric', 'Value'], summary, [42, 92])
@@ -176,9 +182,11 @@ def build_report(conf, schools, result, scope):
            'Crisis assigned', 'GA requested', 'GA assigned', 'Spec/JCC requested', 'Spec/JCC assigned',
            'Distinct committees', 'Preference score /100'], school_rows,
            [30, 16, 16, 16, 16, 16, 16, 19, 19, 18, 20], {'K':'0.00'})
+    def label(p):
+        return 'Available' if p.school is None else ('Simulated lock' if p.id in locked_ids else 'DRAFT')
     def detail(p):
         return [p.school, p.committee, p.category, p.jcc_group, p.id, p.name, p.seats,
-                preference_points(regs[p.school], committees[p.committee]), 'DRAFT']
+                preference_points(regs[p.school], committees[p.committee]), label(p)]
     ordered = sorted(assigned, key=lambda p: (p.school.casefold(), p.committee.casefold(), p.id))
     _table(wb, 'By School', ['School', 'Committee', 'Category', 'JCC group', 'Position ID',
            'Character / country', 'People', 'Preference points per person', 'Status'],
@@ -186,7 +194,7 @@ def build_report(conf, schools, result, scope):
     _table(wb, 'By Committee', ['Committee', 'Category', 'JCC group', 'Position ID', 'Character / country',
            'School', 'People capacity', 'People assigned', 'Status'],
            [[p.committee, p.category, p.jcc_group, p.id, p.name, p.school, p.seats,
-             p.seats if p.school is not None else 0, 'DRAFT' if p.school is not None else 'Available'] for p in rows],
+             p.seats if p.school is not None else 0, label(p)] for p in rows],
            [26, 15, 20, 17, 28, 30, 17, 17, 15])
     _table(wb, 'Committee Summary', ['Committee', 'Category', 'People capacity', 'People assigned', 'People available',
            'Position capacity', 'Positions assigned', 'Occupancy'],
@@ -200,11 +208,11 @@ def build_report(conf, schools, result, scope):
     return wb
 
 
-def export_report(conf, schools, result, scope, path):
+def export_report(conf, schools, result, scope, path, *, rows=None, locked_ids=()):
     path = Path(path)
     if path.suffix.lower() != '.xlsx':
         raise ValueError('Report filename must end in .xlsx')
-    wb = build_report(conf, schools, result, scope)
+    wb = build_report(conf, schools, result, scope, rows=rows, locked_ids=locked_ids)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive creation: never overwrite an existing report or input workbook.
     with path.open('xb') as stream:
