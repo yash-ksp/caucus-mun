@@ -94,7 +94,7 @@ class QualityResult:
     total_ties: int = 0
 
 
-def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None):
+def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None):
     """One shared time budget; preserve feasible incumbent if a stage times out."""
     from ortools.sat.python import cp_model
     if time_limit <= 0:
@@ -107,7 +107,10 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
     n, m = len(schools), len(conf.committees)
     ordered = priority_order(conf, schools)
 
+    last_value = None
+
     def run(objective, minimize=False, hint=None):
+        nonlocal last_value
         remaining = deadline - monotonic()
         if remaining <= 0:
             return 'UNKNOWN', None
@@ -127,6 +130,7 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         name = solver.status_name(status)
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             return name, None
+        last_value = int(solver.value(objective))
         allocation = {key: int(solver.value(var)) for key, var in x.items()}
         violations = check_solution(conf, schools, allocation)
         violations += [f'Locked count violated: {key}' for key, count in (locked_counts or {}).items()
@@ -141,7 +145,8 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
     moved = category_moves(conf, schools, best)
     # Zero has a trivial lower bound, even if CP-SAT reports FEASIBLE.
     category_proven = status == 'OPTIMAL' or moved == 0
-    result = QualityResult('FEASIBLE', best, moved, category_proven, total_ties=n)
+    result = QualityResult('FEASIBLE', best, moved, category_proven,
+                           total_ties=n if priority_batches is None else len(priority_batches))
     if not category_proven:
         return result
     model.add(sum(deviations) == 2*moved)
@@ -204,6 +209,47 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         return result
     result.quality_proven = True
     model.add(objective == after)
+
+    if priority_batches is not None:
+        # Attribute only newly assigned PEOPLE to registration/amendment batches.
+        # This is score accounting, not splitting the ownership of a position.
+        # All batches of a school inherit its rankings and eligible categories.
+        by_school = {r.school: r for r in schools}
+        batch_vars = {}
+        def batch_key(item):
+            school, stamp, size = item
+            phase = next(p for p in conf.phases if p.start <= stamp.date() <= p.end)
+            return phase.priority, stamp, school.casefold()
+        batches = sorted(priority_batches, key=batch_key)
+        for i, (name, stamp, size) in enumerate(batches):
+            if name not in by_school or type(size) is not int or size <= 0:
+                raise ValueError('Invalid registration priority batch')
+            for j, c in enumerate(conf.committees):
+                batch_vars[i, c.name] = model.new_int_var(0, size, f'batch_{i}_{j}')
+            model.add(sum(batch_vars[i, c.name] for c in conf.committees) == size)
+        for r in schools:
+            for c in conf.committees:
+                model.add(sum(batch_vars[i, c.name] for i, batch in enumerate(batches)
+                              if batch[0] == r.school) == c.delegates_per_position *
+                          (x[r.school, c.name] - (locked_counts or {}).get((r.school, c.name), 0)))
+        for i, (name, stamp, size) in enumerate(batches):
+            score = sum(batch_vars[i, c.name]*preference_points(by_school[name], c)
+                        for c in conf.committees)
+            status, candidate = run(score, hint=best)
+            if status in ('MODEL_INVALID', 'INFEASIBLE'):
+                raise RuntimeError(f'Batch tie-break unexpectedly returned {status}')
+            if candidate is not None:
+                if metrics(conf, schools, candidate)['objective'] != after:
+                    raise RuntimeError('Batch tie-break changed the proven quality score')
+                best = candidate
+                result.allocations = best
+            if status != 'OPTIMAL':
+                break
+            model.add(score == last_value)
+            result.ties_completed += 1
+        if result.ties_completed == len(batches):
+            result.status = 'OPTIMAL'
+        return result
 
     # Lexicographic priority: earlier school's preference score first. Only
     # after the full quality optimum is proven. Do not degrade it to break ties.
