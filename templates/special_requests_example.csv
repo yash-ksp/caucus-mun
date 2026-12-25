@@ -1,0 +1,7 @@
+Request ID,School,Target type,Target,Relation,Quantity,Unit,Strength,Status,Reason
+SR-001,Sample School 01,Committee,DISEC,Maximum,0,People,Hard,Approved,Simulated administrator approval of DISEC exclusion
+SR-002,Sample School 01,Committee,Roman Senate,Exact,3,Positions,Soft,Approved,Simulated administrator approval of three positions
+SR-003,Sample School 02,Committee,WHO,Minimum,2,Positions,Soft,Approved,Simulated approval of two WHO positions (four people)
+SR-004,Sample School 06,JCC group,Star Wars,Maximum,0,People,Hard,Approved,Simulated approval of exclusion of both sides
+SR-005,Sample School 16,Committee,EU,Exact,3,,Soft,Pending,Clarify whether spots means people or positions before approval
+SR-006,Sample School 27,Committee,NASA 1969,Minimum,1,People,Soft,Pending,Original crisis quota is zero; administrator review required

@@ -92,9 +92,12 @@ class QualityResult:
     quality_proven: bool = False
     ties_completed: int = 0
     total_ties: int = 0
+    diagnostics: object | None = None
+    soft_deviation: int | None = None
+    soft_proven: bool = False
 
 
-def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None, reserved_counts=None):
+def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None, reserved_counts=None, special_requests=()):
     """One shared time budget; preserve feasible incumbent if a stage times out."""
     from ortools.sat.python import cp_model
     if time_limit <= 0:
@@ -112,10 +115,14 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
             raise ValueError(f'Invalid reserved count: {key}')
         bounds[key] = bounds.get(key, 0) + count
     model, schools, x, deviations = build_model(conf, scope, schools=schools, locked_counts=bounds)
+    from .special_requests import add_constraints, hard_errors, soft_penalty
+    special_requests = tuple(special_requests)
+    penalties = add_constraints(model, conf, schools, x, special_requests)
     n, m = len(schools), len(conf.committees)
     ordered = priority_order(conf, schools)
 
     last_value = None
+    fixed_soft = None
 
     def run(objective, minimize=False, hint=None):
         nonlocal last_value
@@ -143,21 +150,54 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         violations = check_solution(conf, schools, allocation)
         violations += [f'Locked count violated: {key}' for key, count in bounds.items()
                        if allocation.get(key, 0) < count]
+        violations += hard_errors(conf, allocation, special_requests)
+        if fixed_soft is not None and soft_penalty(conf, allocation, special_requests) != fixed_soft:
+            violations.append("Soft request minimum changed")
         if violations:
             raise RuntimeError('Independent constraint checks failed: ' + '; '.join(violations))
         return name, allocation
 
     status, best = run(sum(deviations), minimize=True)
     if best is None:
+        if status == 'INFEASIBLE':
+            from .diagnostics import safe_diagnose, Diagnosis, Finding
+            if any(r.strength == 'Hard' for r in special_requests):
+                hard = [r for r in special_requests if r.strength == 'Hard']
+                return QualityResult(status, {}, diagnostics=Diagnosis(findings=[Finding(
+                    'HARD_REQUESTS', 'No allocation satisfies the structural rules and all approved hard requests: ' + ', '.join(r.id for r in hard),
+                    'Review these approvals and existing structural constraints; no request is automatically relaxed.',
+                    schools=sorted({r.school for r in hard}))], notes=[
+                    'These are all active hard requests, not a proven minimal conflict set. Structural-only shortfall diagnostics were not run because they would omit the requests.']))
+            return QualityResult(status, {}, diagnostics=safe_diagnose(
+                conf, schools, locked_counts=locked_counts, reserved_counts=reserved_counts))
         return QualityResult(status, {})
     moved = category_moves(conf, schools, best)
     # Zero has a trivial lower bound, even if CP-SAT reports FEASIBLE.
     category_proven = status == 'OPTIMAL' or moved == 0
     result = QualityResult('FEASIBLE', best, moved, category_proven,
                            total_ties=n if priority_batches is None else len(priority_batches))
+    result.soft_deviation = soft_penalty(conf, best, special_requests)
+    result.soft_proven = not penalties or result.soft_deviation == 0
     if not category_proven:
         return result
     model.add(sum(deviations) == 2*moved)
+    if penalties:
+        status, candidate = run(sum(penalties), minimize=True, hint=best)
+        if status in ('MODEL_INVALID', 'INFEASIBLE'):
+            raise RuntimeError(f'Soft request stage unexpectedly returned {status}')
+        if candidate is not None:
+            gap = soft_penalty(conf, candidate, special_requests)
+            if gap <= result.soft_deviation:
+                best = candidate
+                result.allocations = best
+                result.soft_deviation = gap
+            elif status == 'OPTIMAL':
+                raise RuntimeError('Soft request optimum contradicts incumbent')
+        result.soft_proven = status == 'OPTIMAL' or result.soft_deviation == 0
+        if not result.soft_proven:
+            return result
+        model.add(sum(penalties) == result.soft_deviation)
+        fixed_soft = result.soft_deviation
 
     # Exact floor division expressed as linear inequalities; the denominator
     # is always a positive constant. Avoids nonlinear integer division.
@@ -307,6 +347,8 @@ def main():
         print('Overall solver status:', result.status)
         if not result.allocations:
             print('Proven infeasible.' if result.status == 'INFEASIBLE' else 'No valid solution established; not proof of infeasibility.')
+            from .diagnostics import print_diagnostics
+            print_diagnostics(result.diagnostics)
             return 2 if result.status == 'INFEASIBLE' else 3
         print('Schools:', len(schools), '| Requested delegates:', sum(r.total for r in schools))
         print('Category reallocations:', result.moved, '| Minimum proven:', result.category_proven)
