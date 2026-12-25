@@ -1,0 +1,17 @@
+[
+  {"comment":"Please exclude WHO.","expected":[["Committee","WHO","Maximum",0,"People","Hard"]],"review":false},
+  {"comment":"We need at least 2 delegates in ICJ.","expected":[["Committee","ICJ","Minimum",2,"People","Hard"]],"review":false},
+  {"comment":"Three positions in Roman Senate if possible.","expected":[["Committee","Roman Senate","Exact",3,"Positions","Soft"]],"review":false},
+  {"comment":"No Cold War, please.","expected":[["JCC group","Cold War","Maximum",0,"People","Hard"]],"review":false},
+  {"comment":"We would prefer one country in EU.","expected":[["Committee","EU","Exact",1,"Positions","Soft"]],"review":false},
+  {"comment":"Please avoid NASA 1969.","expected":[["Committee","NASA 1969","Maximum",0,"People","Soft"]],"review":false},
+  {"comment":"We would like 3 spots in WHO.","expected":[],"review":true},
+  {"comment":"If we cannot have WHO, EU is fine.","expected":[],"review":true},
+  {"comment":"Please prioritize DISEC over WHO.","expected":[],"review":true},
+  {"comment":"No made-up committee, please.","expected":[],"review":true},
+  {"comment":"Please exclude DISEC. Two delegates in WHO if possible.","expected":[["Committee","DISEC","Maximum",0,"People","Hard"],["Committee","WHO","Exact",2,"People","Soft"]],"review":false},
+  {"comment":"Please exclude DISEC. We would like three spots in EU.","expected":[["Committee","DISEC","Maximum",0,"People","Hard"]],"review":true},
+  {"comment":"We would appreciate representation in Interpol.","expected":[["Committee","Interpol","Minimum",1,"Positions","Soft"]],"review":false},
+  {"comment":"Could you keep us out of Ad Hoc?", "expected":[["Committee","Ad Hoc","Maximum",0,"People","Hard"]],"review":false},
+  {"comment":"Our preference is for two students in India 1935.","expected":[["Committee","India 1935","Exact",2,"People","Soft"]],"review":false}
+]
