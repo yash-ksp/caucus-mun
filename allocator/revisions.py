@@ -1,7 +1,8 @@
 """Append-only, administrator-confirmed SIMULATION revisions over a frozen workbook.
 
 Bootstrap from a Phase 6 lock; apply cumulative confirmed change rows exactly once.
-No actual releases, communication, special-request interpretation or Google writes.
+Explicit administrator draft reservations are optional. No actual releases,
+communication, special-request interpretation or Google writes.
 Single administrator/process; not a concurrent or tamper-proof database.
 """
 import argparse
@@ -24,6 +25,7 @@ from .lifecycle import (fingerprint, check_supported, prior_owners, read_snapsho
 from .optimizer import check_solution, category_moves
 from .quality import solve_quality, QualityResult
 from .reporting import build_report, check_positions, _table
+from .reservations import read_reservations, reservation_owners, add_reservation_report
 
 VERSION = 1
 MODE = 'REVISION_SIMULATION'
@@ -117,13 +119,14 @@ def initial_state(base, legacy_dir, order, directory):
     prior = prior_owners(base, legacy_dir, order)
     locked = read_snapshot(base, legacy_dir, order, 'locked', prior)
     draft = read_snapshot(base, legacy_dir, order, 'draft', prior)
-    if draft['owners'] != locked['owners'] or draft['solver'] != locked['solver']:
+    if draft['owners'] != locked['owners'] or draft['solver'] != locked['solver'] or draft.get('reservations', []) != locked.get('reservations', []):
         raise ValueError('Legacy lock differs from its draft')
     schools = schools_through(base, order)
     data = {'version': VERSION, 'mode': MODE, 'base': fingerprint(base), 'revision': 0,
             'kind': 'locked', 'round': order, 'parent': None, 'created_at': stamp(),
             'locked_at': stamp(), 'registrations': dump_models(schools), 'owners': locked['owners'],
-            'events': [], 'audit': [], 'surviving': {}, 'solver': locked['solver']}
+            'events': [], 'audit': [], 'surviving': {}, 'solver': locked['solver'],
+            **({'reservations': locked['reservations']} if locked.get('reservations') else {})}
     check_root(base, data)
     path = path_for(directory, 0, 'locked')
     write_once(path, data)
@@ -136,6 +139,8 @@ def check_root(base, data):
     if (data['registrations'] != dump_models(schools) or data['events'] or data['audit']
             or data['parent'] is not None or data['surviving']):
         raise ValueError('Invalid initial revision')
+    reserved = reservation_owners(base, schools, {}, data.get('reservations', []))
+    assert_preserved(reserved, data['owners'])
     check_allocation(base, data, schools, {}, len(schools))
 
 
@@ -191,7 +196,8 @@ def verify_draft(base, parent, data):
     if (data['registrations'] != dump_models(schools) or data['surviving'] != surviving
             or data['audit'] != audit or data['events'] != events):
         raise ValueError('Saved revision differs from replayed changes')
-    rows, result = check_allocation(conf, data, schools, surviving, len(batches))
+    reserved = reservation_owners(conf, schools, surviving, data.get('reservations', []))
+    rows, result = check_allocation(conf, data, schools, dict(surviving, **reserved), len(batches))
     return conf, schools, rows, result
 
 
@@ -215,19 +221,21 @@ def load_chain(base, directory):
     return chain
 
 
-def create_draft(base, updated, directory, order, time_limit=60):
+def create_draft(base, updated, directory, order, time_limit=60, *, reservations=None):
     parent = load_chain(base, directory)[-1]
     number = parent['revision']+1
     path = path_for(directory, number, 'draft')
     if path.exists():
         raise FileExistsError('An uncommitted draft exists; lock it or use a separate simulation directory')
     conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, order)
+    reserved = reservation_owners(conf, schools, surviving, reservations or [])
     if schools:
+        extra = {'reserved_counts': counts_from_owners(conf, reserved)} if reserved else {}
         result = solve_quality(conf, time_limit=time_limit, schools=schools,
-                               locked_counts=counts_from_owners(conf, surviving), priority_batches=batches)
+                               locked_counts=counts_from_owners(conf, surviving), priority_batches=batches, **extra)
         if not result.allocations:
             return result, None
-        owners = fill_positions(conf, schools, result.allocations, surviving)
+        owners = fill_positions(conf, schools, result.allocations, dict(surviving, **reserved))
     else:
         # All schools withdrawn: an empty valid allocation; no quality optimization required.
         result = QualityResult('OPTIMAL', {}, 0, True, True, 0, 0)
@@ -235,10 +243,30 @@ def create_draft(base, updated, directory, order, time_limit=60):
     data = {'version': VERSION, 'mode': MODE, 'base': fingerprint(base), 'revision': number,
             'kind': 'draft', 'round': order, 'parent': digest(parent), 'created_at': stamp(),
             'registrations': dump_models(schools), 'owners': owners, 'events': events,
-            'audit': audit, 'surviving': surviving, 'solver': solver_meta(result)}
+            'audit': audit, 'surviving': surviving, 'solver': solver_meta(result),
+            **({'reservations': reservations} if reservations else {})}
     verify_draft(base, parent, data)
     write_once(path, data)
     return result, path
+
+
+def fork_revision(base, source, destination):
+    """Branch from latest validated committed revision; omit any uncommitted draft."""
+    chain = load_chain(base, source)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    try:
+        for lock in chain:
+            number = lock['revision']
+            if number:
+                write_once(path_for(destination, number, 'draft'), read_json(path_for(source, number, 'draft')))
+            write_once(path_for(destination, number, 'locked'), lock)
+        load_chain(base, destination)
+    except Exception:
+        import shutil
+        shutil.rmtree(destination)
+        raise
+    return destination
 
 
 def lock_revision(base, directory):
@@ -278,6 +306,7 @@ def export_revision(base, directory, number, output):
     _table(wb, 'Change History', ['School','Timestamp','Change','Before','After','Released position IDs','Comments'],
            [[a['school'],a['timestamp'],a['type'],a['before'],a['after'],'; '.join(a['released']),a['comments']] for a in history],
            [28,25,22,12,12,55,70])
+    add_reservation_report(wb, data.get('reservations', []))
     output = Path(output)
     if output.suffix.lower() != '.xlsx':
         raise ValueError('Report must be an .xlsx file')
@@ -302,6 +331,7 @@ def print_state(data, base):
           '| Registration batch priority stages proven:', f"{meta['ties_completed']}/{meta['total_ties']}")
     for a in data['audit']:
         print(f"  {a['school']}: {a['type']} ({a['before']} -> {a['after']}); released {len(a['released'])} positions")
+    print('Manual reservations applied this revision:', len(data.get('reservations', [])))
     print('Independent allocation, inventory and surviving lock checks: PASS')
 
 
@@ -315,10 +345,11 @@ def load_input(path):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('workbook', type=Path)
-    p.add_argument('action', choices=('init','draft','lock','status','report'))
+    p.add_argument('action', choices=('init','draft','lock','status','report','fork'))
     p.add_argument('--state-dir', type=Path, required=True)
     p.add_argument('--from-state-dir', type=Path)
     p.add_argument('--updates', type=Path)
+    p.add_argument('--reservations', type=Path, help='Approved draft reservations CSV')
     p.add_argument('--round', type=int)
     p.add_argument('--revision', type=int)
     p.add_argument('--output', type=Path)
@@ -327,16 +358,23 @@ def main():
     a = p.parse_args()
     try:
         base = load_input(a.workbook)
-        print('SIMULATION ONLY — comments and manual reservations not applied; no real release.')
+        print('SIMULATION ONLY — comments not interpreted; no real release.')
+        if a.reservations and a.action != 'draft':
+            raise ValueError('--reservations is only supported for draft')
         if a.action == 'init':
             if a.from_state_dir is None or a.round is None:
                 raise ValueError('Provide --from-state-dir and --round for init')
             print('Initialized:', initial_state(base,a.from_state_dir,a.round,a.state_dir))
+        elif a.action == 'fork':
+            if a.from_state_dir is None:
+                raise ValueError('Provide --from-state-dir for fork')
+            print('Forked committed state:', fork_revision(base, a.from_state_dir, a.state_dir))
         elif a.action == 'draft':
             if a.updates is None or a.round is None:
                 raise ValueError('Provide --updates and --round for draft')
             updated = load_input(a.updates)
-            result, path = create_draft(base,updated,a.state_dir,a.round,a.time_limit)
+            records = read_reservations(a.reservations) if a.reservations else []
+            result, path = create_draft(base,updated,a.state_dir,a.round,a.time_limit,reservations=records)
             if path is None:
                 print('Solver status:',result.status)
                 print('No new state saved; previous locks unchanged.')

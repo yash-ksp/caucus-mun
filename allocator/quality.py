@@ -94,7 +94,7 @@ class QualityResult:
     total_ties: int = 0
 
 
-def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None):
+def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None, reserved_counts=None):
     """One shared time budget; preserve feasible incumbent if a stage times out."""
     from ortools.sat.python import cp_model
     if time_limit <= 0:
@@ -103,7 +103,15 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         if conf.rules.get(name) != expected:
             raise ValueError(f'Unsupported quality rule: {name} (requires {expected})')
     deadline = monotonic() + time_limit
-    model, schools, x, deviations = build_model(conf, scope, schools=schools, locked_counts=locked_counts)
+    # Reservations are newly allocated seats, unlike previously released locks.
+    # Both impose lower bounds, but only released locks are subtracted from
+    # registration batch accounting in the final tie-break stages.
+    bounds = dict(locked_counts or {})
+    for key, count in (reserved_counts or {}).items():
+        if type(count) is not int or count < 0:
+            raise ValueError(f'Invalid reserved count: {key}')
+        bounds[key] = bounds.get(key, 0) + count
+    model, schools, x, deviations = build_model(conf, scope, schools=schools, locked_counts=bounds)
     n, m = len(schools), len(conf.committees)
     ordered = priority_order(conf, schools)
 
@@ -133,7 +141,7 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         last_value = int(solver.value(objective))
         allocation = {key: int(solver.value(var)) for key, var in x.items()}
         violations = check_solution(conf, schools, allocation)
-        violations += [f'Locked count violated: {key}' for key, count in (locked_counts or {}).items()
+        violations += [f'Locked count violated: {key}' for key, count in bounds.items()
                        if allocation.get(key, 0) < count]
         if violations:
             raise RuntimeError('Independent constraint checks failed: ' + '; '.join(violations))

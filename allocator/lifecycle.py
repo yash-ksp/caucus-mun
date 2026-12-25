@@ -1,7 +1,7 @@
 """Persistent multi-round simulation using a frozen conference workbook.
 
-This is NOT a production release mechanism. Comments, amendments, withdrawals
-and manual reservations are not applied. Simulated locks are append-only JSON
+This is NOT a production release mechanism. Comments, amendments and withdrawals
+are not applied. Explicit draft reservations are optional. Simulated locks are append-only JSON
 snapshots, not a database or a substitute for administrator-approved release.
 """
 import argparse
@@ -18,6 +18,7 @@ from .quality import QualityResult, priority_order, solve_quality
 from .reporting import assign_positions, check_positions, export_report
 from .validation import validate
 from .position_randomization import DEFAULT_POSITION_SEED, shuffled_position_ids
+from .reservations import read_reservations, reservation_owners
 
 VERSION = 1
 
@@ -118,18 +119,19 @@ def write_new(path, data):
         f.write(payload)
 
 
-def make_snapshot(conf, order, result, previous):
+def make_snapshot(conf, order, result, previous, *, reservations=None):
     if result.status not in ('FEASIBLE', 'OPTIMAL') or not result.allocations:
         raise ValueError('Cannot save a draft without a valid allocation')
     schools = schools_through(conf, order)
-    owners = fill_positions(conf, schools, result.allocations, previous)
+    reserved = reservation_owners(conf, schools, previous, reservations or [])
+    owners = fill_positions(conf, schools, result.allocations, dict(previous, **reserved))
     moved = category_moves(conf, schools, result.allocations)
     if result.moved != moved:
         raise ValueError('Category movement disagrees with allocation')
     return {'version': VERSION, 'mode': 'SIMULATION', 'kind': 'draft',
             'conference': fingerprint(conf), 'round': order,
             'created_at': datetime.now(timezone.utc).isoformat(),
-            'owners': owners, 'solver': {'status': result.status, 'moved': moved,
+            'owners': owners, **({'reservations': reservations} if reservations else {}), 'solver': {'status': result.status, 'moved': moved,
             'category_proven': result.category_proven, 'quality_proven': result.quality_proven,
             'ties_completed': result.ties_completed, 'total_ties': result.total_ties}}
 
@@ -145,6 +147,8 @@ def check_snapshot(conf, data, order, kind, previous):
     counts = counts_from_owners(conf, owners)
     assert_preserved(previous, owners)
     schools = schools_through(conf, order)
+    reserved = reservation_owners(conf, schools, previous, data.get('reservations', []))
+    assert_preserved(reserved, owners)
     errors = check_solution(conf, schools, counts)
     if errors:
         raise ValueError('Invalid saved allocation: ' + '; '.join(errors))
@@ -184,24 +188,26 @@ def prior_owners(conf, state_dir, order):
         data = read_snapshot(conf, state_dir, r.order, 'locked', previous)
         # Lock must match the saved draft; no silent changes at lock time.
         draft = read_snapshot(conf, state_dir, r.order, 'draft', previous)
-        if draft['owners'] != data['owners'] or draft['solver'] != data['solver']:
+        if draft['owners'] != data['owners'] or draft['solver'] != data['solver'] or draft.get('reservations', []) != data.get('reservations', []):
             raise ValueError(f'Round {r.order}: lock differs from original draft')
         previous = data['owners']
     return previous
 
 
-def save_draft(conf, state_dir, order, time_limit=60.0):
+def save_draft(conf, state_dir, order, time_limit=60.0, *, reservations=None):
     check_supported(conf)
     path = snapshot_path(state_dir, order, 'draft')
     if path.exists() or snapshot_path(state_dir, order, 'locked').exists():
         raise FileExistsError('Round already saved; choose a new simulation directory to rerun')
     previous = prior_owners(conf, state_dir, order)
     schools = schools_through(conf, order)
+    reserved = reservation_owners(conf, schools, previous, reservations or [])
+    extra = {'reserved_counts': counts_from_owners(conf, reserved)} if reserved else {}
     result = solve_quality(conf, time_limit=time_limit, schools=schools,
-                           locked_counts=counts_from_owners(conf, previous))
+                           locked_counts=counts_from_owners(conf, previous), **extra)
     if not result.allocations:
         return result, None
-    data = make_snapshot(conf, order, result, previous)
+    data = make_snapshot(conf, order, result, previous, reservations=reservations)
     check_snapshot(conf, data, order, 'draft', previous)
     write_new(path, data)
     return result, path
@@ -225,12 +231,12 @@ def report_draft(conf, state_dir, order, output):
     lock_path = snapshot_path(state_dir, order, 'locked')
     if lock_path.exists():
         lock = read_snapshot(conf, state_dir, order, 'locked', previous)
-        if lock['owners'] != draft['owners'] or lock['solver'] != draft['solver']:
+        if lock['owners'] != draft['owners'] or lock['solver'] != draft['solver'] or lock.get('reservations', []) != draft.get('reservations', []):
             raise ValueError('Lock differs from original draft')
         previous = lock['owners']
     name = rounds_through(conf, order)[-1].name
     return export_report(conf, schools, result, f'Simulation — round {order}: {name}', output,
-                         rows=rows, locked_ids=previous)
+                         rows=rows, locked_ids=previous, reservations=draft.get('reservations', []))
 
 
 def main():
@@ -241,6 +247,7 @@ def main():
     parser.add_argument('--round', type=int, required=True, dest='order')
     parser.add_argument('--time-limit', type=float, default=60.0)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--reservations', type=Path, help='Approved draft reservations CSV')
     parser.add_argument('--confirm-simulation', action='store_true')
     args = parser.parse_args()
     try:
@@ -251,8 +258,11 @@ def main():
         for w in warnings:
             print('WARNING:', w)
         print('SIMULATION ONLY — no real release; comments and changes not applied.')
+        if args.reservations and args.action != 'draft':
+            raise ValueError('--reservations is only supported for draft')
         if args.action == 'draft':
-            result, path = save_draft(conf, args.state_dir, args.order, args.time_limit)
+            records = read_reservations(args.reservations) if args.reservations else []
+            result, path = save_draft(conf, args.state_dir, args.order, args.time_limit, reservations=records)
             print('Solver status:', result.status)
             if path is None:
                 print('No snapshot saved. ' + ('Infeasible with current simulated locks.' if result.status == 'INFEASIBLE' else 'No valid solution established; not proof of infeasibility.'))
@@ -262,6 +272,7 @@ def main():
             print('Quality optimum proven:', result.quality_proven)
             print(f'Registration priority stages proven: {result.ties_completed}/{result.total_ties}')
             print('Independent allocation, inventory and prior lock checks: PASS')
+            print('Manual reservations applied:', len(records))
             print('Saved draft:', path)
         elif args.action == 'lock':
             if not args.confirm_simulation:

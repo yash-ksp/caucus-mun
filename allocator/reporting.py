@@ -210,11 +210,13 @@ def build_report(conf, schools, result, scope, *, rows=None, locked_ids=()):
     return wb
 
 
-def export_report(conf, schools, result, scope, path, *, rows=None, locked_ids=()):
+def export_report(conf, schools, result, scope, path, *, rows=None, locked_ids=(), reservations=()):
     path = Path(path)
     if path.suffix.lower() != '.xlsx':
         raise ValueError('Report filename must end in .xlsx')
     wb = build_report(conf, schools, result, scope, rows=rows, locked_ids=locked_ids)
+    from .reservations import add_reservation_report
+    add_reservation_report(wb, reservations)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive creation: never overwrite an existing report or input workbook.
     with path.open('xb') as stream:
