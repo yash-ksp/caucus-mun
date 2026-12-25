@@ -31,6 +31,7 @@ class Result:
     status: str
     allocations: dict[tuple[str, str], int]
     moved: int | None = None
+    diagnostics: object | None = None
 
 
 def select_registrations(conf: Conference, scope: str):
@@ -91,7 +92,8 @@ def category_moves(conf, schools, allocations):
                for r in schools for cat in CATEGORIES) // 2
 
 
-def build_model(conf: Conference, scope='initial', *, schools=None, locked_counts=None):
+def build_model(conf: Conference, scope='initial', *, schools=None, locked_counts=None,
+                partial=False, demand_assumptions=None):
     """Shared structural constraints for baseline and quality optimization."""
     from ortools.sat.python import cp_model
     for rule, expected in SUPPORTED.items():
@@ -102,6 +104,8 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
     schools = select_registrations(conf, scope) if schools is None else schools
     if not schools:
         raise ValueError('No confirmed registrations in selected scope')
+    if partial and demand_assumptions is not None:
+        raise ValueError('Choose partial demand or demand assumptions, not both')
     model = cp_model.CpModel()
     x = {}
     deviations = []
@@ -112,14 +116,22 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
             if r.quotas[c.category] == 0:
                 upper = 0
             x[r.school, c.name] = model.new_int_var(0, upper, f'x_{i}_{j}')
-        model.add(sum(c.delegates_per_position * x[r.school, c.name]
-                      for c in conf.committees) == r.total)
-        for cat in CATEGORIES:
-            assigned = sum(c.delegates_per_position * x[r.school, c.name]
-                           for c in conf.committees if c.category == cat)
-            dev = model.new_int_var(0, r.total, f'dev_{i}_{cat}')
-            model.add_abs_equality(dev, assigned - r.quotas[cat])
-            deviations.append(dev)
+        total = sum(c.delegates_per_position * x[r.school, c.name] for c in conf.committees)
+        if partial or demand_assumptions is not None:
+            model.add(total <= r.total)
+            if demand_assumptions is not None:
+                flag = model.new_bool_var(f'full_demand_{i}')
+                model.add(total == r.total).only_enforce_if(flag)
+                model.add_assumption(flag)
+                demand_assumptions[flag.index] = r.school
+        else:
+            model.add(total == r.total)
+            for cat in CATEGORIES:
+                assigned = sum(c.delegates_per_position * x[r.school, c.name]
+                               for c in conf.committees if c.category == cat)
+                dev = model.new_int_var(0, r.total, f'dev_{i}_{cat}')
+                model.add_abs_equality(dev, assigned - r.quotas[cat])
+                deviations.append(dev)
         for k, (group, sides) in enumerate(jcc_groups(conf).items()):
             if len(sides) != 2:
                 raise ValueError(f'Invalid JCC: {group}')
@@ -150,6 +162,9 @@ def solve(conf: Conference, scope='initial', time_limit=30.0):
     status = solver.solve(model)
     name = solver.status_name(status)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        if name == 'INFEASIBLE':
+            from .diagnostics import safe_diagnose
+            return Result(name, {}, diagnostics=safe_diagnose(conf, schools))
         return Result(name, {})
     allocations = {key: solver.value(var) for key, var in x.items()}
     violations = check_solution(conf, schools, allocations)
@@ -184,7 +199,8 @@ def main():
     print('Solver status:', result.status)
     if result.status == 'INFEASIBLE':
         print('No valid allocation exists under the modeled rules; no assignments generated.')
-        print('Detailed conflict diagnosis is not implemented yet.')
+        from .diagnostics import print_diagnostics
+        print_diagnostics(result.diagnostics)
         return 2
     if result.status not in ('FEASIBLE', 'OPTIMAL'):
         print('No solution established; this is not proof of infeasibility.')

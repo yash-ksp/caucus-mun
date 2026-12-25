@@ -1,0 +1,2 @@
+# Optional Google Sheets integration; core engine remains independent.
+gspread>=6.1,<7

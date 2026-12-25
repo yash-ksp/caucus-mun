@@ -1,0 +1,52 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.coverage
+htmlcov/
+
+# Operating systems
+.DS_Store
+Thumbs.db
+
+# IDEs
+.vscode/
+.idea/
+
+# Credentials and secrets
+.env
+.env.*
+credentials.json
+service_account.json
+token.json
+secrets/
+.streamlit/secrets.toml
+
+# Private conference data
+data/private/
+outputs/
+backups/
+exports/
+
+# Machine learning caches
+.cache/
+models/
+*.safetensors
+*.pt
+
+# Temporary files
+~$*
+*.tmp
+*.log
+*.zip
+
+# Local development tooling
+.agents/
+
+# Local development tooling
+.agents/

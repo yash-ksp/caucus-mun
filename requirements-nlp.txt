@@ -1,0 +1,2 @@
+# Optional semantic NLP; core allocator does not need this package.
+sentence-transformers>=3.4,<6

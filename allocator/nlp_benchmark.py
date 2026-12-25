@@ -8,10 +8,10 @@ from .validation import validate
 from .request_nlp import parse_comment
 
 
-def evaluate(conf, cases):
+def evaluate(conf, cases, parser=parse_comment):
     tp=fp=fn=review_correct=exact=0
     for case in cases:
-        proposals=parse_comment(conf,conf.registrations[0].school,case['comment'])
+        proposals=parser(conf,conf.registrations[0].school,case['comment'])
         got=Counter((p.target_type,p.target,p.relation,p.quantity,p.unit,p.strength) for p in proposals if p.ready)
         expected=Counter(tuple(row) for row in case['expected'])
         tp+=sum((got&expected).values()); fp+=sum((got-expected).values()); fn+=sum((expected-got).values())

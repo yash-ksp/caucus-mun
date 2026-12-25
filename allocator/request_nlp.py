@@ -124,7 +124,7 @@ def extract(conf):
     return [p for r in conf.registrations if r.status=='Confirmed' for p in parse_comment(conf,r.school,r.comments)]
 
 
-def write_outputs(proposals, csv_path, audit_path):
+def write_outputs(proposals, csv_path, audit_path, evidence=None):
     if csv_path.resolve()==audit_path.resolve(): raise ValueError('Output paths must differ')
     if csv_path.exists() or audit_path.exists(): raise ValueError('Output already exists; choose fresh filenames to protect decisions')
     for path in (csv_path,audit_path): path.parent.mkdir(parents=True,exist_ok=True)
@@ -136,7 +136,7 @@ def write_outputs(proposals, csv_path, audit_path):
             writer=csv.DictWriter(stream,fieldnames=HEADERS); writer.writeheader(); writer.writerows(p.row() for p in proposals)
         with audit_path.open('x',encoding='utf-8') as stream:
             created.append(audit_path)
-            json.dump([asdict(p)|{'ready_for_review':p.ready,'request_id':p.row()['Request ID'],'status':'Pending'} for p in proposals],stream,indent=2,ensure_ascii=False)
+            json.dump([asdict(p)|{'ready_for_review':p.ready,'request_id':p.row()['Request ID'],'status':'Pending'}|({'extraction_evidence': evidence.get(p.row()['Request ID'], {})} if evidence is not None else {}) for p in proposals],stream,indent=2,ensure_ascii=False)
     except Exception:
         for path in created: path.unlink(missing_ok=True)
         raise

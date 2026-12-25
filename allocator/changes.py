@@ -218,6 +218,8 @@ def main():
         print('Solver status:', result.status)
         if path is None:
             print('No output saved; previous locks unchanged.')
+            from .diagnostics import print_diagnostics
+            print_diagnostics(result.diagnostics)
             return 2 if result.status == 'INFEASIBLE' else 3
         print('Category reallocations:', result.moved, '| Minimum proven:', result.category_proven)
         print('Quality optimum proven:', result.quality_proven)

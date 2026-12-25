@@ -141,7 +141,7 @@ def check_root(base, data):
     validate_header(base, data, 0, 'locked')
     schools = schools_through(base, data['round'])
     if (data['registrations'] != dump_models(schools) or data['events'] or data['audit']
-            or data['parent'] is not None or data['surviving']):
+            or data['parent'] is not None or data['surviving'] or data.get('added_registrations')):
         raise ValueError('Invalid initial revision')
     reserved = reservation_owners(base, schools, {}, data.get('reservations', []))
     assert_preserved(reserved, data['owners'])
@@ -169,10 +169,54 @@ def new_events(parent, updated):
     return old, fresh
 
 
+def registered_baseline(base, state):
+    """Original registrations plus cumulative, immutable late additions."""
+    records = state.get('added_registrations', [])
+    if not isinstance(records, list):
+        raise ValueError('Invalid added registration history')
+    additions = [Registration.model_validate(r) for r in records]
+    if dump_models(additions) != records:
+        raise ValueError('Invalid saved late registration records')
+    return base.model_copy(update={'registrations': base.registrations + additions})
+
+
+def registration_update(base, parent, updated, order=None):
+    """Only append new confirmed registrations; never edit or erase known schools."""
+    known = registered_baseline(base, parent)
+    if fingerprint(known.model_copy(update={'changes': [], 'registrations': []})) != fingerprint(updated.model_copy(update={'changes': [], 'registrations': []})):
+        raise ValueError('Only the Changes tab and new registration rows may differ from the frozen baseline')
+    before = {r.school.casefold(): r for r in known.registrations}
+    after = {r.school.casefold(): r for r in updated.registrations}
+    if len(after) != len(updated.registrations):
+        raise ValueError('Duplicate school in updated registrations')
+    for name, r in before.items():
+        if after.get(name) != r:
+            raise ValueError(f'Only the Changes tab and new registration rows may be edited: {r.school} was changed or removed. Use Changes for existing schools.')
+    fresh = [r for r in updated.registrations if r.school.casefold() not in before]
+    rounds = {r.name:r.order for r in base.rounds}
+    initial = min(rounds.values())
+    for r in fresh:
+        phase = next((p for p in base.phases if p.start <= r.timestamp.date() <= p.end), None)
+        target = rounds.get(phase.round_name) if phase else None
+        if r.status != 'Confirmed' or target is None or target <= initial or (order is not None and target != order):
+            raise ValueError(f'{r.school}: new registration must be Confirmed and dated within the selected later round')
+    records = known.registrations + fresh
+    # Replay the same cross-record checks as workbook ingestion, even when loading JSON.
+    if fresh:
+        raw = {'details': {'Conference name':base.name, 'Registration timezone':base.timezone},
+               'rules':[{'Rule':k,'Current choice':v} for k,v in base.rules.items()],
+               'registrations':dump_models(records), 'changes':[],
+               **{k:dump_models(getattr(base,k)) for k in ('committees','phases','rounds')}}
+        _, errors, _ = validate(raw)
+        if errors:
+            raise ValueError('; '.join(errors))
+    expanded = base.model_copy(update={'registrations': records})
+    return known, expanded, fresh
+
+
 def prepare_revision(base, parent, updated, order, *, review_changed=False):
     check_supported(base)
-    if fingerprint(base.model_copy(update={'changes': []})) != fingerprint(updated.model_copy(update={'changes': []})):
-        raise ValueError('Only the Changes tab may differ from the frozen baseline')
+    known, expanded, fresh_regs = registration_update(base, parent, updated, order)
     old_round = parent['round']
     orders = [r.order for r in sorted(base.rounds, key=lambda r:r.order)]
     index = orders.index(old_round)
@@ -180,14 +224,14 @@ def prepare_revision(base, parent, updated, order, *, review_changed=False):
     if order not in allowed:
         raise ValueError('Revision must stay in the current round or advance one configured round')
     old, fresh = new_events(parent, updated)
-    if not fresh and order == old_round and not review_changed:
+    if not fresh and not fresh_regs and order == old_round and not review_changed:
         raise ValueError('No new confirmed changes for this round')
     # Schools already withdrawn must not be reintroduced from the original workbook.
-    original_scope = {r.school for r in schools_through(base, old_round)}
-    active = parse_regs(parent) + [r for r in schools_through(base, order) if r.school not in original_scope]
-    only_new = base.model_copy(update={'changes': fresh})
+    original_scope = {r.school for r in schools_through(known, old_round)}
+    active = parse_regs(parent) + [r for r in schools_through(expanded, order) if r.school not in original_scope]
+    only_new = expanded.model_copy(update={'changes': fresh})
     conf, schools, surviving, audit, batches = prepare_changes(
-        base, only_new, order, parent['owners'], active_registrations=active,
+        expanded, only_new, order, parent['owners'], active_registrations=active,
         allow_post_final_withdrawals=True, allow_empty=True)
     return conf, schools, surviving, audit, batches, dump_models(old + fresh)
 
@@ -196,15 +240,19 @@ def verify_draft(base, parent, data):
     validate_header(base, data, parent['revision']+1, 'draft')
     if data['parent'] != digest(parent):
         raise ValueError('Revision parent does not match current lock')
-    updated = base.model_copy(update={'changes': [Change.model_validate(e) for e in data['events']]})
-    rows_review = review_rows(base, parent.get('requests', []), data.get('requests', []))
+    expanded = registered_baseline(base, data)
+    updated = expanded.model_copy(update={'changes': [Change.model_validate(e) for e in data['events']]})
+    _, canonical, _ = registration_update(base, parent, updated, data['round'])
+    if dump_models(canonical.registrations) != dump_models(expanded.registrations):
+        raise ValueError('Saved late registration history is not append-only')
+    rows_review = review_rows(expanded, parent.get('requests', []), data.get('requests', []))
     conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, data['round'], review_changed=rows_review != parent.get('requests', []))
     if (data['registrations'] != dump_models(schools) or data['surviving'] != surviving
             or data['audit'] != audit or data['events'] != events):
         raise ValueError('Saved revision differs from replayed changes')
     reserved = reservation_owners(conf, schools, surviving, data.get('reservations', []))
     rows, result = check_allocation(conf, data, schools, dict(surviving, **reserved), len(batches))
-    verify_requests(base, conf, schools, data, result)
+    verify_requests(expanded, conf, schools, data, result)
     return conf, schools, rows, result
 
 
@@ -234,9 +282,10 @@ def create_draft(base, updated, directory, order, time_limit=60, *, reservations
     path = path_for(directory, number, 'draft')
     if path.exists():
         raise FileExistsError('An uncommitted draft exists; lock it or use a separate simulation directory')
-    requests = review_rows(base, parent.get('requests', []), requests)
+    _, expanded, _ = registration_update(base, parent, updated, order)
+    requests = review_rows(expanded, parent.get('requests', []), requests)
     conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, order, review_changed=requests != parent.get('requests', []))
-    active = active_requests(base, schools, requests)
+    active = active_requests(expanded, schools, requests)
     reserved = reservation_owners(conf, schools, surviving, reservations or [])
     if schools:
         extra = {'reserved_counts': counts_from_owners(conf, reserved)} if reserved else {}
@@ -254,6 +303,7 @@ def create_draft(base, updated, directory, order, time_limit=60, *, reservations
             'kind': 'draft', 'round': order, 'parent': digest(parent), 'created_at': stamp(),
             'registrations': dump_models(schools), 'owners': owners, 'events': events,
             'audit': audit, 'surviving': surviving, 'solver': solver_meta(result),
+            **({'added_registrations': dump_models(expanded.registrations[len(base.registrations):])} if len(expanded.registrations)>len(base.registrations) else {}),
             **({'reservations': reservations} if reservations else {}), **saved_fields(requests, result)}
     verify_draft(base, parent, data)
     write_once(path, data)
@@ -317,7 +367,10 @@ def export_revision(base, directory, number, output):
            [[a['school'],a['timestamp'],a['type'],a['before'],a['after'],'; '.join(a['released']),a['comments']] for a in history],
            [28,25,22,12,12,55,70])
     add_reservation_report(wb, data.get('reservations', []))
-    add_state_report(wb, base, conf, schools, result, data.get('requests', []),
+    if data.get('added_registrations'):
+        _table(wb, 'Late Registrations', ['School','Registration timestamp','Registered delegates'],
+               [[r.school,r.timestamp.isoformat(),r.total] for r in registered_baseline(base,data).registrations[len(base.registrations):]], [35,28,22])
+    add_state_report(wb, registered_baseline(base,data), conf, schools, result, data.get('requests', []),
                      'SIMULATION ONLY: confirmed changes and approved structured requests applied; listed reservations and surviving locks preserved; raw comments not interpreted. Not releasable.')
     output = Path(output)
     if output.suffix.lower() != '.xlsx':
@@ -344,7 +397,7 @@ def print_state(data, base):
     for a in data['audit']:
         print(f"  {a['school']}: {a['type']} ({a['before']} -> {a['after']}); released {len(a['released'])} positions")
     print('Manual reservations applied this revision:', len(data.get('reservations', [])))
-    print('Approved special requests in scope:', len(active_requests(base, parse_regs(data), data.get('requests', []))))
+    print('Approved special requests in scope:', len(active_requests(registered_baseline(base,data), parse_regs(data), data.get('requests', []))))
     if data.get('requests'):
         print('Soft request deviation:', data['request_proof']['soft_deviation'], '| Minimum proven:', data['request_proof']['soft_proven'])
     print('Independent allocation, inventory, hard request and surviving lock checks: PASS')
