@@ -1,5 +1,6 @@
 """Validate workbook inputs before optimization; never edit the source workbook."""
 import argparse
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -7,6 +8,13 @@ from pydantic import ValidationError
 from .ingestion import load_conference
 from .models import (Conference, Committee, Registration, RegistrationPhase,
                      AllocationRound, Change, CATEGORIES)
+
+
+def identity_key(value):
+    # Compare names conservatively; never rewrite stored identifiers or fingerprints.
+    value = unicodedata.normalize("NFKC", value)
+    value = "".join(c for c in value if unicodedata.category(c) != "Cf")
+    return " ".join(value.split()).casefold()
 
 
 def validate(raw):
@@ -48,11 +56,17 @@ def validate(raw):
     for key in ('committees', 'registrations', 'phases', 'rounds'):
         if not parsed[key]:
             errors.append(f'No {key} provided')
-    unique((c.name.casefold() for c in conf.committees), 'committee')
-    unique((r.school.casefold() for r in conf.registrations), 'school')
-    unique((p.name.casefold() for p in conf.phases), 'registration phase')
-    unique((r.name.casefold() for r in conf.rounds), 'allocation round')
+    unique((identity_key(c.name) for c in conf.committees), 'committee')
+    unique((identity_key(r.school) for r in conf.registrations), 'school')
+    unique((identity_key(p.name) for p in conf.phases), 'registration phase')
+    unique((identity_key(r.name) for r in conf.rounds), 'allocation round')
     unique((r.order for r in conf.rounds), 'round order')
+    if sum(c.capacity for c in conf.committees) > 100_000:
+        errors.append('Conference capacity exceeds the local safety limit of 100,000 delegates')
+    if sum(r.total for r in conf.registrations) > 100_000:
+        errors.append('Registered demand exceeds the local safety limit of 100,000 delegates')
+    if len(conf.registrations) * len(conf.committees) > 100_000:
+        errors.append('Conference exceeds the local safety limit of 100,000 school/committee combinations')
     rounds = {r.name: r for r in conf.rounds}
     phases = sorted(conf.phases, key=lambda p: p.start)
     for i, p in enumerate(phases):
@@ -76,9 +90,10 @@ def validate(raw):
     for name, sides in groups.items():
         if len(sides) != 2:
             errors.append(f'JCC {name}: expected two sides, found {len(sides)}')
-    unique((c.name.casefold() for c in conf.committees if not c.jcc_group), 'ranking target')
+    unique((identity_key(c.name) for c in conf.committees if not c.jcc_group), 'ranking target')
+    unique((identity_key(name) for name in groups), 'JCC group')
     for name in groups:
-        if any(c.name.casefold() == name.casefold() and not c.jcc_group for c in conf.committees):
+        if any(identity_key(c.name) == identity_key(name) and not c.jcc_group for c in conf.committees):
             errors.append(f'JCC name collides with committee name: {name}')
 
     schools = {r.school.casefold(): r for r in conf.registrations}

@@ -7,8 +7,9 @@ from uuid import uuid4
 import shutil
 
 from . import lifecycle as lc
+from .project_guard import exclusive
 from .ingestion import load_conference
-from .validation import validate
+from .validation import validate, identity_key
 from .request_nlp import extract
 from .request_state import review_rows
 from .reservations import reservation_owners
@@ -39,6 +40,23 @@ def import_workbook(root, filename, content):
         source.write_bytes(content)
         conf, warnings = read_input(source)
         lc.check_supported(conf)
+        # A workbook re-saved by Excel/Sheets can have different bytes but the
+        # same inputs. Reopen that project, rather than silently creating a new
+        # allocation history. Guard the common mistaken upload of an edited
+        # registrations workbook after assignments have been released.
+        for existing in sorted(root.iterdir()):
+            if not existing.is_dir() or len(existing.name) != 64 or existing.is_symlink():
+                continue
+            try:
+                previous, previous_warnings = load_project(existing)
+            except ValueError:
+                continue
+            if lc.fingerprint(previous) == lc.fingerprint(conf):
+                return existing, previous, previous_warnings
+            if (identity_key(previous.name) == identity_key(conf.name)
+                    and previous.phases == conf.phases and previous.rounds == conf.rounds
+                    and locked_attempt(existing, previous)):
+                raise ValueError('A saved conference with this name and schedule already has locked assignments. Open it from Saved conference, then upload your updated workbook in Changes. For a genuinely different conference, use a distinct conference name.')
         project.mkdir()
         try:
             shutil.copyfile(source, project / source.name)
@@ -70,7 +88,16 @@ def attempts(project, conf):
 
 
 def locked_attempt(project, conf):
-    locks = [p for p in attempts(project, conf) if lc.snapshot_path(p, initial_order(conf), 'locked').exists()]
+    order = initial_order(conf)
+    # Inspect lock files even when the corresponding draft has been deleted.
+    # Otherwise an orphaned release would be treated as a brand-new project.
+    locks = [p for p in (Path(project) / 'drafts').glob('*')
+             if p.is_dir() and lc.snapshot_path(p, order, 'locked').exists()]
+    if any(not lc.snapshot_path(p, order, 'draft').is_file() for p in locks):
+        raise ValueError('An approved assignment is missing its original draft. Restore a backup; no new assignments will be generated.')
+    history = Path(project) / 'revisions'
+    if not locks and history.is_dir() and any(history.iterdir()):
+        raise ValueError('Revision history exists but the initial approval is missing. Restore a backup; no new assignments will be generated.')
     if len(locks) > 1:
         raise ValueError('Multiple approved drafts found; project needs manual review')
     if locks:
@@ -123,6 +150,7 @@ def make_reservations(conf, draft, edited):
     return reservations
 
 
+@exclusive
 def generate(project, conf, rows, *, previous=None, reservations=None, time_limit=60):
     if locked_attempt(project, conf):
         raise ValueError('Initial assignments already locked; cannot regenerate them')
@@ -135,6 +163,7 @@ def generate(project, conf, rows, *, previous=None, reservations=None, time_limi
     return result, directory if path else None
 
 
+@exclusive
 def approve(project, conf, directory):
     if Path(directory) not in attempts(project, conf):
         raise ValueError('Select a saved draft belonging to this project')

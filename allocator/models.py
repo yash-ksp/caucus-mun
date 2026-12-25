@@ -7,18 +7,23 @@ Category = Literal['Crisis', 'GA', 'Spec/JCC']
 Status = Literal['Confirmed', 'Pending', 'Cancelled']
 CATEGORIES = ('Crisis', 'GA', 'Spec/JCC')
 
+# Deliberate local-app safety limit; avoid enormous inventories or solver domains.
+MAX_PEOPLE_PER_RECORD = 10_000
+
 
 class InputModel(BaseModel):
     @field_validator('*', mode='before')
     @classmethod
     def strip_strings(cls, value):
+        if isinstance(value, bool):
+            raise ValueError('Use a number or text, not TRUE/FALSE')
         return value.strip() if isinstance(value, str) else value
 
 
 class Committee(InputModel):
     name: str = Field(alias='Committee name', min_length=1)
     category: Category = Field(alias='Category')
-    capacity: int = Field(alias='Capacity (people)', gt=0)
+    capacity: int = Field(alias='Capacity (people)', gt=0, le=MAX_PEOPLE_PER_RECORD)
     delegates_per_position: int = Field(alias='Delegates per position', ge=1, le=2)
     jcc_group: str | None = Field(default=None, alias='JCC group (if any)')
     max_positions_per_school: int = Field(alias='Max positions per school', gt=0)
@@ -45,15 +50,22 @@ class Registration(InputModel):
     school: str = Field(alias='School name', min_length=1)
     timestamp: datetime = Field(alias='Registration timestamp')
     status: Status = Field(alias='Status')
-    total: int = Field(alias='Total delegates', gt=0)
-    crisis: int = Field(alias='Crisis requested', ge=0)
-    ga: int = Field(alias='GA requested', ge=0)
-    spec: int = Field(alias='Spec/JCC requested', ge=0)
+    total: int = Field(alias='Total delegates', gt=0, le=MAX_PEOPLE_PER_RECORD)
+    crisis: int = Field(alias='Crisis requested', ge=0, le=MAX_PEOPLE_PER_RECORD)
+    ga: int = Field(alias='GA requested', ge=0, le=MAX_PEOPLE_PER_RECORD)
+    spec: int = Field(alias='Spec/JCC requested', ge=0, le=MAX_PEOPLE_PER_RECORD)
     crisis_rankings: str | None = Field(default=None, alias='Crisis rankings (best first)')
     ga_rankings: str | None = Field(default=None, alias='GA rankings (best first)')
     spec_rankings: str | None = Field(default=None, alias='Spec/JCC rankings (best first)')
     comments: str | None = Field(default=None, alias='Comments / concerns')
     admin_notes: str | None = Field(default=None, alias='Admin notes')
+
+    @field_validator('timestamp')
+    @classmethod
+    def local_wall_time(cls, value):
+        if value.tzinfo is not None:
+            raise ValueError('Use local conference time without a timezone offset')
+        return value
 
     @property
     def quotas(self):
@@ -96,12 +108,19 @@ class Change(InputModel):
     timestamp: datetime = Field(alias='Request timestamp')
     school: str = Field(alias='School name', min_length=1)
     kind: Literal['Add delegates', 'Remove delegates', 'Withdraw school'] = Field(alias='Change type')
-    crisis: int | None = Field(default=None, alias='Crisis people', ge=0)
-    ga: int | None = Field(default=None, alias='GA people', ge=0)
-    spec: int | None = Field(default=None, alias='Spec/JCC people', ge=0)
+    crisis: int | None = Field(default=None, alias='Crisis people', ge=0, le=MAX_PEOPLE_PER_RECORD)
+    ga: int | None = Field(default=None, alias='GA people', ge=0, le=MAX_PEOPLE_PER_RECORD)
+    spec: int | None = Field(default=None, alias='Spec/JCC people', ge=0, le=MAX_PEOPLE_PER_RECORD)
     surrendered: str | None = Field(default=None, alias='Positions surrendered (after release)')
     comments: str | None = Field(default=None, alias='Comments / concerns')
     status: Status = Field(alias='Status')
+
+    @field_validator('timestamp')
+    @classmethod
+    def local_wall_time(cls, value):
+        if value.tzinfo is not None:
+            raise ValueError('Use local conference time without a timezone offset')
+        return value
 
     @model_validator(mode='after')
     def check_quantity(self):

@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
 from .ingestion import load_conference
 from .models import Registration
-from .validation import validate
+from .validation import validate, identity_key
 
 QUESTIONS = (
     'School name', 'Total delegates', 'Crisis requested', 'GA requested',
@@ -71,7 +71,7 @@ def parse_responses(content, *, status='Pending', date_format='US'):
                     'Registration timestamp': parse_timestamp(row['Timestamp'], date_format),
                     'Status': status,
                 })
-                key = record.school.casefold()
+                key = identity_key(record.school)
                 if key in seen:
                     raise ValueError(f'Duplicate submission for {record.school}; keep one response before importing.')
                 seen.add(key)
@@ -104,15 +104,17 @@ def convert(filename, workbook, responses, *, status='Pending', date_format='US'
         src.write_bytes(workbook)
         raw = load_conference(src)
         existing = [Registration.model_validate(r) for r in raw['registrations']]
-        known = {r.school.casefold(): r for r in existing}
+        known = {identity_key(r.school): r for r in existing}
         if len(known) != len(existing):
             raise ValueError('Duplicate schools in the existing workbook.')
         added, skipped = [], []
         for r in incoming:
-            old = known.get(r.school.casefold())
+            old = known.get(identity_key(r.school))
             if old is not None:
                 if not same_submission(old, r):
                     raise ValueError(f'{r.school}: response differs from existing registration. Use Changes for an existing school; do not overwrite its registration.')
+                if old.status != 'Confirmed' and status == 'Confirmed':
+                    raise ValueError(f'{r.school}: existing registration is {old.status}, not Confirmed. Import will not silently change its status. Check the original registration before proceeding.')
                 skipped.append(r.school)
             else:
                 added.append(r)
@@ -150,6 +152,12 @@ def convert(filename, workbook, responses, *, status='Pending', date_format='US'
         actual, errors, _ = validate(load_conference(out))
         if errors or actual != expected:
             raise ValueError('Saved workbook did not preserve validated conference data. Check that input cells contain literal values rather than formulas.')
+        # Optional questions may intentionally be absent, but flag missing or
+        # renamed headers so organizers can catch accidental loss of preferences.
+        headers = csv.DictReader(io.StringIO(responses.decode('utf-8-sig'), newline='')).fieldnames or []
+        missing_optional = [h for h in QUESTIONS[5:] if h not in headers]
+        if missing_optional:
+            warnings.append('Optional response columns missing; imported values left blank: '+', '.join(missing_optional))
         return out.read_bytes(), added, skipped, warnings
 
 

@@ -10,6 +10,7 @@ import unicodedata
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from openpyxl import Workbook, load_workbook
+from .project_guard import exclusive
 from . import lifecycle as lc, local_workspace as ws, local_revisions as rw
 from .reporting import _table
 
@@ -98,6 +99,7 @@ def build_bundle(conf, owners, master, *, scope, locked):
     return output.getvalue()
 
 
+@exclusive
 def initial_bundle(project, conf, directory, master=None):
     draft = ws.read_draft(conf, directory)
     locked = ws.locked_attempt(project, conf) == directory
@@ -106,8 +108,11 @@ def initial_bundle(project, conf, directory, master=None):
     return build_bundle(conf, draft['owners'], master, scope='Initial allocation', locked=locked)
 
 
-def revision_bundle(project, conf, number, master=None):
+@exclusive
+def revision_bundle(project, conf, number, master=None, *, expected=None):
     _, chain, draft = rw.state(project, conf)
+    if expected is not None and draft != expected:
+        raise ValueError('Saved draft changed; reopen it before exporting.')
     if number < 0:
         raise ValueError('Select an existing revision.')
     if number < len(chain):

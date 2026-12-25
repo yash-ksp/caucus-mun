@@ -1,4 +1,4 @@
-"""Compare the category-fit baseline and quality solver on the same synthetic input."""
+"""Compare the category-fit baseline and preference solver on the same synthetic input."""
 import argparse
 import csv
 import platform
@@ -7,7 +7,7 @@ from time import perf_counter
 from . import optimizer, quality
 from .local_workspace import read_input
 
-METRICS = ('preference','worst_school','diversity','occupancy_balance','quality','category_moves')
+METRICS = ('preference','worst_school','diversity','occupancy_balance','quality','legacy_quality','ranked_seat_percent','top_three_seat_percent','first_choice_seat_percent','category_moves')
 
 
 def compare(conf, scope, seconds, repeats):
@@ -16,7 +16,7 @@ def compare(conf, scope, seconds, repeats):
         raise ValueError('No confirmed schools in selected scope')
     rows = []
     for trial in range(1, repeats+1):
-        for name, solve in [('category-fit baseline',optimizer.solve),('multi-objective',quality.solve_quality)]:
+        for name, solve in [('category-fit baseline',optimizer.solve),('category-first preferences',quality.solve_quality)]:
             started = perf_counter()
             result = solve(conf, scope, seconds)
             elapsed = perf_counter()-started

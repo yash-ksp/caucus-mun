@@ -42,7 +42,10 @@ def test_metrics(conf):
     assert q['worst_school'] == 80
     assert q['diversity'] == 100
     assert q['occupancy_balance'] == 100
-    assert q['quality'] == 91.5
+    assert q['quality'] == 90
+    assert q['legacy_quality'] == 91.5
+    assert q['ranked_seat_percent'] == q['top_three_seat_percent'] == 100
+    assert q['first_choice_seat_percent'] == 50
     assert q['category_moves'] == 0
 
 

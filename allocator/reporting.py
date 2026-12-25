@@ -164,8 +164,11 @@ def build_report(conf, schools, result, scope, *, rows=None, locked_ids=()):
         ('Worst school satisfaction /100', round(q['worst_school'], 2)),
         ('Committee diversity /100', round(q['diversity'], 2)),
         ('Occupancy balance /100', round(q['occupancy_balance'], 2)),
-        ('Combined quality /100', round(q['quality'], 2)),
-        ('Limitations', 'SIMULATION ONLY: prior simulated locks applied; comments, changes and manual reservations NOT applied.' if simulation else 'Registration comments, amendments, withdrawals, manual reservations and prior release locks are NOT applied.'),
+        ('Seat-weighted preference /100', round(q['quality'], 2)),
+        ('Seats in ranked committees (%)', round(q['ranked_seat_percent'], 2)),
+        ('Seats in top three choices (%)', round(q['top_three_seat_percent'], 2)),
+        ('Saved optimization objective', result.objective_version),
+        ('Limitations', 'SIMULATION ONLY: local assignment snapshot; see request, reservation and change history where present.' if simulation else 'Standalone draft; no approved requests, changes or release locks applied.'),
         ('Position IDs', 'Stable within this frozen workbook simulation only; do not edit the source.' if simulation else 'Draft IDs depend on committee order; not persistent across edited inputs.'),
         ('Usage', 'Review only. Do not distribute as confirmed assignments.'),
     ]

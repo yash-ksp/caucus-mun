@@ -6,8 +6,10 @@ from datetime import datetime, timezone
 import os
 
 from . import local_workspace as ws, lifecycle as lc, revisions as rev
+from .project_guard import exclusive
 
 
+@exclusive
 def history_directory(project, conf):
     locked = ws.locked_attempt(project, conf)
     if locked is None:
@@ -22,6 +24,7 @@ def history_directory(project, conf):
     return directory
 
 
+@exclusive
 def state(project, conf):
     directory = history_directory(project, conf)
     chain = rev.load_chain(conf, directory)
@@ -56,17 +59,23 @@ def preview(conf, parent, updated, order, *, requests=None):
     return schools, surviving, audit
 
 
-def generate(project, conf, updated, order, time_limit=60, *, requests=None):
-    directory, _, draft = state(project, conf)
+@exclusive
+def generate(project, conf, updated, order, time_limit=60, *, requests=None, expected_parent=None):
+    directory, chain, draft = state(project, conf)
+    if expected_parent is not None and chain[-1] != expected_parent:
+        raise ValueError('Saved history changed; reopen before generating.')
     if draft is not None:
         raise ValueError('An unapproved revision exists. Review, lock, or archive it before calculating another.')
     return rev.create_draft(conf, updated, directory, order, time_limit=time_limit, requests=requests)
 
 
-def archive(project, conf):
+@exclusive
+def archive(project, conf, *, expected=None):
     directory, chain, draft = state(project, conf)
     if draft is None:
         raise ValueError('No unapproved revision to archive.')
+    if expected is not None and draft != expected:
+        raise ValueError('Saved draft changed; reopen it before archiving.')
     folder = Path(project) / 'archived_revisions'
     folder.mkdir(exist_ok=True)
     source = rev.path_for(directory, draft['revision'], 'draft')
@@ -76,15 +85,21 @@ def archive(project, conf):
     return target
 
 
-def approve(project, conf):
+@exclusive
+def approve(project, conf, *, expected=None):
     directory, _, draft = state(project, conf)
     if draft is None:
         raise ValueError('Generate a revision before locking it.')
+    if expected is not None and draft != expected:
+        raise ValueError('Saved draft changed; reopen it before locking.')
     return rev.lock_revision(conf, directory)
 
 
-def report_bytes(project, conf, number):
-    directory, _, _ = state(project, conf)
+@exclusive
+def report_bytes(project, conf, number, *, expected=None):
+    directory, chain, draft = state(project, conf)
+    if expected is not None and draft != expected:
+        raise ValueError('Saved draft changed; reopen it before exporting.')
     if number == 0:
         return ws.report_bytes(conf, ws.locked_attempt(project, conf))
     with TemporaryDirectory() as tmp:
@@ -145,6 +160,7 @@ def make_reservations(conf, draft, edited):
     return records
 
 
+@exclusive
 def recalculate(project, conf, expected, rows, reservations, time_limit=60):
     """Solve in a temporary fork; only replace the active draft on success.
 

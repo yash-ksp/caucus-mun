@@ -9,12 +9,14 @@ from collections import Counter
 from dataclasses import replace
 from hashlib import sha256
 import json
+import os
+import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 
 from .ingestion import load_conference
 from .optimizer import check_solution, category_moves
-from .quality import QualityResult, priority_order, solve_quality
+from .quality import QualityResult, priority_order, solve_quality, OBJECTIVE_VERSION, LEGACY_OBJECTIVE
 from .reporting import assign_positions, check_positions, export_report
 from .validation import validate
 from .position_randomization import DEFAULT_POSITION_SEED, shuffled_position_ids
@@ -117,8 +119,17 @@ def write_new(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     # Never overwrite a saved draft or lock. Serialize before creating file.
     payload = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + '\n'
-    with path.open('x', encoding='utf-8') as f:
-        f.write(payload)
+    # Flush a temporary file before publishing its name. Interrupted writes
+    # cannot leave a half-written draft/lock at the official snapshot path.
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.snapshot-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(temp, path)  # atomic, non-overwriting publication
+    finally:
+        os.unlink(temp)
 
 
 def make_snapshot(conf, order, result, previous, *, reservations=None, requests=None):
@@ -135,6 +146,7 @@ def make_snapshot(conf, order, result, previous, *, reservations=None, requests=
             'created_at': datetime.now(timezone.utc).isoformat(),
             'owners': owners, **({'reservations': reservations} if reservations else {}), **saved_fields(requests or [], result), 'solver': {'status': result.status, 'moved': moved,
             'category_proven': result.category_proven, 'quality_proven': result.quality_proven,
+            'objective_version': result.objective_version,
             'ties_completed': result.ties_completed, 'total_ties': result.total_ties}}
 
 
@@ -172,6 +184,9 @@ def check_snapshot(conf, data, order, kind, previous):
         raise ValueError('Invalid saved tie-break metadata')
     result = QualityResult(meta['status'], counts, meta['moved'], meta['category_proven'],
                            meta['quality_proven'], meta['ties_completed'], meta['total_ties'])
+    result.objective_version = meta.get('objective_version', LEGACY_OBJECTIVE)
+    if result.objective_version not in (OBJECTIVE_VERSION, LEGACY_OBJECTIVE):
+        raise ValueError('Unknown saved optimization objective')
     verify_requests(conf, conf, schools, data, result)
     return schools, rows, result
 
@@ -236,6 +251,8 @@ def lock_draft(conf, state_dir, order):
     previous = prior_owners(conf, state_dir, order)
     draft = read_snapshot(conf, state_dir, order, 'draft', previous)
     check_request_history(conf, state_dir, order, draft)
+    if draft['solver']['moved'] and not draft['solver']['category_proven']:
+        raise ValueError('Category quantities differ and the minimum has not been proven. Recalculate with a longer budget before locking.')
     lock = dict(draft, kind='locked', locked_at=datetime.now(timezone.utc).isoformat())
     path = snapshot_path(state_dir, order, 'locked')
     write_new(path, lock)

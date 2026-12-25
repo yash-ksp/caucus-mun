@@ -14,8 +14,8 @@ def render():
     base = st.file_uploader('Conference workbook (latest copy)', type=['xlsx','xlsm'], key='forms-base')
     response = st.file_uploader('Google Forms responses (.csv)', type=['csv'], key='forms-responses')
     date_format = st.selectbox('Response date format', ['US','Day first'], format_func=lambda x: 'Month/day/year' if x=='US' else 'Day/month/year', key='forms-date')
-    confirm = st.checkbox('I have checked these registrations and want new schools marked Confirmed', key='forms-confirm')
-    st.caption('Otherwise new registrations are Pending and will not be allocated until confirmed. Existing schools and their statuses are never changed.')
+    confirm = st.checkbox('Include valid new registrations in assignments (Confirmed)', value=True, key='forms-confirm')
+    st.caption('Uncheck only if a registration is not yet accepted. Payment is not tracked. Existing schools and their statuses are never changed.')
     if not base or not response:
         return
     content, csv_bytes = base.getvalue(), response.getvalue()

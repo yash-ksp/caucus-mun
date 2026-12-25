@@ -23,7 +23,7 @@ from .lifecycle import (fingerprint, check_supported, prior_owners, read_snapsho
                         schools_through, rounds_through, inventory, counts_from_owners,
                         fill_positions, assert_preserved)
 from .optimizer import check_solution, category_moves
-from .quality import solve_quality, QualityResult
+from .quality import solve_quality, QualityResult, OBJECTIVE_VERSION, LEGACY_OBJECTIVE
 from .reporting import build_report, check_positions, _table
 from .reservations import read_reservations, reservation_owners, add_reservation_report
 
@@ -76,7 +76,7 @@ def event_key(event):
 
 def solver_meta(result):
     return {k: getattr(result, k) for k in ('status', 'moved', 'category_proven',
-                                             'quality_proven', 'ties_completed', 'total_ties')}
+                                             'quality_proven', 'ties_completed', 'total_ties', 'objective_version')}
 
 
 def read_json(path):
@@ -105,6 +105,9 @@ def check_allocation(base, data, schools, surviving, batch_count):
         raise ValueError('Inconsistent solver proof metadata')
     result = QualityResult(meta['status'], counts, meta['moved'], meta['category_proven'],
                            meta['quality_proven'], a, b)
+    result.objective_version = meta.get('objective_version', LEGACY_OBJECTIVE)
+    if result.objective_version not in (OBJECTIVE_VERSION, LEGACY_OBJECTIVE):
+        raise ValueError('Unknown saved optimization objective')
     return rows, result
 
 
@@ -334,6 +337,8 @@ def lock_revision(base, directory):
     number = parent['revision']+1
     data = read_json(path_for(directory, number, 'draft'))
     verify_draft(base, parent, data)
+    if data['solver']['moved'] and not data['solver']['category_proven']:
+        raise ValueError('Category quantities differ and the minimum has not been proven. Recalculate before locking.')
     path = path_for(directory, number, 'locked')
     write_once(path, dict(data, kind='locked', locked_at=stamp()))
     return path
@@ -366,6 +371,10 @@ def export_revision(base, directory, number, output):
     _table(wb, 'Change History', ['School','Timestamp','Change','Before','After','Released position IDs','Comments'],
            [[a['school'],a['timestamp'],a['type'],a['before'],a['after'],'; '.join(a['released']),a['comments']] for a in history],
            [28,25,22,12,12,55,70])
+    reconciled = [a for a in history if a.get('quota_reconciliation')]
+    if reconciled:
+        _table(wb, 'Category Reconciliation', ['School','Timestamp','Quantities before reconciliation','Returned seats','Remaining requested quantities'],
+               [[a['school'],a['timestamp'],json.dumps(a['quota_reconciliation']['previous_requested']),json.dumps(a['quota_reconciliation']['returned']),json.dumps(a['quota_reconciliation']['remaining_requested'])] for a in reconciled], [30,25,55,55,55])
     add_reservation_report(wb, data.get('reservations', []))
     if data.get('added_registrations'):
         _table(wb, 'Late Registrations', ['School','Registration timestamp','Registered delegates'],

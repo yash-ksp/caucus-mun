@@ -1,153 +1,111 @@
-
-from pathlib import Path
-import argparse
+"""Read literal workbook inputs; reject accidental structural edits before allocation."""
+from zipfile import BadZipFile, ZipFile
+from xml.etree.ElementTree import ParseError
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
+from .models import Committee, Registration, Change, RegistrationPhase, AllocationRound
+
+MAX_UNCOMPRESSED = 100 * 1024 * 1024
+MAX_ROWS = 20_000
 
 
-def read_table(sheet, input_columns):
-    """Read input columns, excluding empty rows and calculated fields."""
-    rows = sheet.iter_rows(
-        max_col=input_columns,
-        values_only=True
-    )
-    headers = next(rows)
+def aliases(model):
+    return tuple(f.alias for f in model.model_fields.values())
 
-    return [
-        dict(zip(headers, row))
-        for row in rows
-        if any(value not in (None, "") for value in row)
-    ]
+
+def literal(cell, sheet):
+    if cell.data_type in ('f', 'e'):
+        raise ValueError(f'{sheet}!{cell.coordinate}: use a literal input value, not a formula or spreadsheet error. Paste values only.')
+    return cell.value
+
+
+def read_table(sheet, headers):
+    width = len(headers)
+    rows = sheet.iter_rows(max_col=width)
+    first = next(rows, ())
+    actual = tuple(c.value for c in first)
+    if actual != tuple(headers):
+        raise ValueError(f'{sheet.title}: input column headers must match the template in order. Expected: {", ".join(headers)}. Restore the missing, renamed or moved columns.')
+    records = []
+    for number, row in enumerate(rows, 2):
+        if number > MAX_ROWS:
+            raise ValueError(f'{sheet.title}: too many rows; remove excess formatting/blank rows or split the conference.')
+        values = [literal(c, sheet.title) for c in row]
+        if any(v not in (None, '') for v in values):
+            records.append(dict(zip(headers, values)))
+    return records
 
 
 def read_section(rows, header, width):
-    """Extract a section from the Conference Setup sheet."""
-    start = next(
-        i for i, row in enumerate(rows)
-        if row[0] == header
-    )
-
+    # Kept for the optional Sheets adapter as well.
+    matches = [i for i,row in enumerate(rows) if row and row[0] == header]
+    if len(matches) != 1:
+        raise ValueError(f'Conference Setup: expected exactly one {header} section')
+    start = matches[0]
     headers = rows[start][:width]
     records = []
-
-    for row in rows[start + 1:]:
-        if row[0] in (None, ""):
+    for row in rows[start+1:]:
+        if not row or row[0] in (None, ''):
+            if any(v not in (None, '') for v in row[1:width]):
+                raise ValueError(f'Conference Setup: missing name in {header} section')
             break
-
         records.append(dict(zip(headers, row[:width])))
+    return records
 
+
+def setup_section(cells, headers):
+    rows = [tuple(c.value for c in r) for r in cells]
+    matches = [i for i,r in enumerate(rows) if r[0] == headers[0]]
+    if len(matches) != 1 or rows[matches[0]][:len(headers)] != tuple(headers):
+        raise ValueError(f'Conference Setup: invalid, missing or duplicate {headers[0]} section header')
+    start = matches[0]
+    records = read_section(rows, headers[0], len(headers))
+    for row in cells[start+1:start+1+len(records)]:
+        # The third rules column is explanatory text, not a setting.
+        for c in row[:2 if headers[0] == 'Rule' else len(headers)]:
+            literal(c, 'Conference Setup')
+    # If a blank line interrupts the section, do not silently lose data below it.
+    for row in rows[start+1+len(records):]:
+        if row[0] in ('Registration type','Round name','Rule') or (isinstance(row[0], str) and (' / ' in row[0] or row[0].startswith('HOW TO EDIT'))):
+            break
+        if row[0] not in (None,'') and any(v not in (None,'') for v in row[1:len(headers)]):
+            raise ValueError(f'Conference Setup: unexpected data after a blank row in {headers[0]}; keep section rows together')
     return records
 
 
 def load_conference(path):
-    """Load conference inputs from an Excel workbook."""
-    workbook = load_workbook(
-        path,
-        read_only=True,
-        data_only=True
-    )
-
     try:
-        setup = list(
-            workbook["Conference Setup"].iter_rows(
-                max_col=6,
-                values_only=True
-            )
-        )
-
-        details = {
-            row[0]: row[1]
-            for row in setup
-            if row[0] in (
-                "Conference name",
-                "Registration timezone"
-            )
-        }
-
-        return {
-            "details": details,
-            "phases": read_section(
-                setup, "Registration type", 5
-            ),
-            "rounds": read_section(
-                setup, "Round name", 4
-            ),
-            "rules": read_section(
-                setup, "Rule", 3
-            ),
-            "committees": read_table(
-                workbook["Committees"], 7
-            ),
-            "registrations": read_table(
-                workbook["Registrations"], 12
-            ),
-            "changes": read_table(
-                workbook["Changes"], 9
-            ),
-        }
-
-    finally:
-        workbook.close()
-
-
-def print_summary(conference):
-    """Display baseline conference statistics."""
-    committees = conference["committees"]
-
-    confirmed = [
-        r for r in conference["registrations"]
-        if r["Status"] == "Confirmed"
-    ]
-
-    capacity = sum(
-        c["Capacity (people)"]
-        for c in committees
-    )
-
-    positions = sum(
-        c["Capacity (people)"] // c["Delegates per position"]
-        for c in committees
-    )
-
-    demand = sum(
-        r["Total delegates"]
-        for r in confirmed
-    )
-
-    pending = sum(
-        r["Status"] == "Pending"
-        for r in conference["changes"]
-    )
-
-    print("\nCONFERENCE ALLOCATOR v0.1.0")
-    print("=" * 45)
-
-    print(conference["details"]["Conference name"])
-    print("Timezone:", conference["details"]["Registration timezone"])
-
-    print("\nCONFIGURATION")
-    print("Registration phases:", len(conference["phases"]))
-    print("Allocation rounds:", len(conference["rounds"]))
-    print("Committees:", len(committees))
-
-    print("\nREGISTRATION SUMMARY")
-    print("Confirmed schools:", len(confirmed))
-    print("Delegate capacity:", f"{capacity:g}")
-    print("Assignable positions:", f"{positions:g}")
-    print("Registered delegates:", f"{demand:g}")
-    print("Unrequested capacity:", f"{capacity - demand:g}")
-    print("Pending changes:", pending)
-
-    print("\nBaseline only: changes have not been applied.")
-    print("Validation and optimization have not been run.")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Read a conference workbook."
-    )
-
-    parser.add_argument("workbook", type=Path)
-    args = parser.parse_args()
-
-    conference = load_conference(args.workbook)
-    print_summary(conference)
+        with ZipFile(path) as archive:
+            info = archive.infolist()
+            if len(info) > 10_000 or sum(x.file_size for x in info) > MAX_UNCOMPRESSED:
+                raise ValueError('Workbook exceeds the local safety limit (100 MiB expanded). Remove unused sheets and formatting.')
+        # Formula cells in input ranges are rejected, not silently read as empty
+        # or stale cached values. Formula columns outside those ranges are ignored.
+        wb = load_workbook(path, read_only=True, data_only=False)
+        try:
+            required = ('Conference Setup','Committees','Registrations','Changes')
+            missing = [s for s in required if s not in wb.sheetnames]
+            if missing:
+                raise ValueError('Missing workbook tabs: '+', '.join(missing))
+            setup = []
+            for i,row in enumerate(wb['Conference Setup'].iter_rows(max_col=6), 1):
+                if i > MAX_ROWS:
+                    raise ValueError('Conference Setup: too many rows')
+                setup.append(row)
+            details = {}
+            for key in ('Conference name','Registration timezone'):
+                found = [r[1] for r in setup if r[0].value == key]
+                if len(found) != 1:
+                    raise ValueError(f'Conference Setup: expected exactly one {key}')
+                details[key] = literal(found[0], 'Conference Setup')
+            return {'details':details,
+                'phases':setup_section(setup, aliases(RegistrationPhase)),
+                'rounds':setup_section(setup, aliases(AllocationRound)),
+                'rules':setup_section(setup, ('Rule','Current choice','What this means')),
+                'committees':read_table(wb['Committees'],aliases(Committee)),
+                'registrations':read_table(wb['Registrations'],aliases(Registration)),
+                'changes':read_table(wb['Changes'],aliases(Change))}
+        finally:
+            wb.close()
+    except (BadZipFile, InvalidFileException, ParseError, KeyError, OSError, TypeError) as exc:
+        raise ValueError(f'Cannot read Excel workbook. Select an intact .xlsx or .xlsm file: {exc}') from exc

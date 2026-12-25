@@ -8,6 +8,7 @@ import stat
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 from . import local_workspace as ws, lifecycle as lc, revisions as rev
+from .project_guard import exclusive, LOCK_NAME
 
 MAX_BYTES = 200 * 1024 * 1024
 MAX_FILES = 10000
@@ -55,6 +56,7 @@ def safe_name(name):
     return p
 
 
+@exclusive
 def backup(project):
     project = Path(project)
     if project.is_symlink() or not ID.fullmatch(project.name):
@@ -73,6 +75,8 @@ def backup(project):
                 raise ValueError('Backup refuses non-regular files')
             relative = p.relative_to(project).as_posix()
             safe_name(relative)
+            if relative == LOCK_NAME:
+                continue
             total += p.stat().st_size
             if total > MAX_BYTES or len(files) >= MAX_FILES:
                 raise ValueError('Project exceeds backup size limit')

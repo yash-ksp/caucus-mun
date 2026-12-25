@@ -1,6 +1,6 @@
 # Evaluation protocol
 
-Use the synthetic sample workbook and record the Git revision, Python and OR-Tools versions, OS and hardware. Run both scopes using the same per-method budget and record all runs, including infeasible or timed-out runs. The all scope is a simultaneous experiment, not the chronological release workflow. The baseline is a constraint-programming category-fit baseline, not a manual or random allocator. Only independently valid solutions are scored. Compare preference satisfaction, worst-school preference, diversity, occupancy balance, weighted quality, category moves and elapsed time. Do not claim global optimality unless the solver proves it. Use additional independently designed synthetic workloads before generalizing results.
+Use the synthetic sample workbook and record the Git revision, Python and OR-Tools versions, OS and hardware. Run both scopes using the same per-method budget and record all runs, including infeasible or timed-out runs. The all scope is a simultaneous experiment, not the chronological release workflow. The baseline is a constraint-programming category-fit baseline, not a manual or random allocator. Only independently valid solutions are scored. Compare validity, category moves, seat-weighted preference score, ranked and top-three seat percentages, elapsed time and proof flags. Worst-school preference, diversity, occupancy and legacy composite quality are descriptive metrics. Do not claim global optimality unless the solver proves it. Use additional independently designed synthetic workloads before generalizing results.
 
 ```sh
 python -m allocator.benchmark data/sample/Conference_Allocator_Input.xlsm --scope initial --seconds 60 --repeats 3 --output outputs/benchmark_initial.csv
@@ -8,7 +8,9 @@ python -m allocator.benchmark data/sample/Conference_Allocator_Input.xlsm --scop
 python -m allocator.nlp_benchmark --help
 ```
 
-## Recorded release-preparation results
+## Historical results (legacy composite objective)
+
+These runs precede the final preference-only objective and are not current benchmark results.
 
 December 25, 2026; local macOS, Python 3.12.1. One run per method and scope, with `--seconds 60 --repeats 1`. Exact CPU and dependency versions were not recorded in the supplied terminal output.
 

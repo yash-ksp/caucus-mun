@@ -72,6 +72,7 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
         qty = dict(zip(CATEGORIES, (ch.crisis or 0, ch.ga or 0, ch.spec or 0)))
         q = effective[name]
         released = []
+        reconciliation = None
         before = sum(q.values())
         owned = {pid for pid, owner in surviving.items() if owner == name}
         if ch.kind == 'Add delegates':
@@ -89,12 +90,11 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
             del effective[name]
             batches[name] = []
         elif ch.kind == 'Remove delegates':
-            if any(qty[cat] > q[cat] for cat in CATEGORIES):
-                raise ValueError(f'{name}: removal exceeds requested category totals; review category counts')
-            if name in prior_schools:
-                # A post-release removal must identify actual surrendered positions.
-                if not ch.surrendered:
-                    raise ValueError(f'{name}: specify school-selected position IDs before confirming removal')
+            if ch.surrendered:
+                # Released positions, not originally requested headcounts, are
+                # authoritative when an advisor returns named positions.
+                if name not in prior_schools:
+                    raise ValueError(f'{name}: no released positions to surrender')
                 ids = [x.strip() for x in ch.surrendered.replace(',', ';').split(';') if x.strip()]
                 if not ids or len(set(ids)) != len(ids) or not set(ids).issubset(owned):
                     raise ValueError(f'{name}: invalid, repeated or not-owned surrendered position IDs')
@@ -110,32 +110,69 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
                     if any(used) and not all(used):
                         raise ValueError(f'{name}: surrender remaining positions in JCC {group} and confirm revised counts')
                 released = sorted(ids)
+                candidate = {cat:q[cat]-qty[cat] for cat in CATEGORIES}
+                retained_counts = Counter()
+                for pid in retained:
+                    retained_counts[positions[pid].category] += positions[pid].seats
+                # Preserve old behavior for every previously valid history. Only
+                # reconcile immediately if subtracting actual returned positions
+                # would create a negative quota. Check exclusions after the
+                # entire batch (a later addition may restore eligibility).
+                if any(candidate[cat] < 0 for cat in CATEGORIES):
+                    candidate = {cat:retained_counts[cat]+sum(counts[cat] for _,counts in batches[name]) for cat in CATEGORIES}
+                    if sum(candidate.values()) != before-sum(qty.values()):
+                        raise ValueError(f'{name}: cannot reconcile returned positions with pending requests')
+                    reconciliation = {'previous_requested':dict(q),'returned':dict(qty),'remaining_requested':dict(candidate)}
+                q.update(candidate)
                 for pid in ids:
                     del surviving[pid]
             else:
-                if ch.surrendered:
-                    raise ValueError(f'{name}: no released positions to surrender')
-                # Before release, remove newest unallocated requests first by category.
+                # Even for a previously released school, unallocated additions
+                # in this revision may be cancelled without surrendering a lock.
+                available = {cat:sum(counts[cat] for _,counts in batches[name]) for cat in CATEGORIES}
+                if any(qty[cat] > available[cat] or qty[cat] > q[cat] for cat in CATEGORIES):
+                    if name in prior_schools:
+                        raise ValueError(f'{name}: specify school-selected position IDs for released seats, or reduce only unallocated additions')
+                    raise ValueError(f'{name}: removal exceeds unallocated requests; review category counts')
                 for cat in CATEGORIES:
                     left = qty[cat]
                     for _, counts in reversed(batches[name]):
                         take = min(left, counts[cat])
                         counts[cat] -= take
                         left -= take
-                    if left:
-                        raise ValueError(f'{name}: removal exceeds unallocated requests')
-            for cat in CATEGORIES:
-                q[cat] -= qty[cat]
+                    q[cat] -= qty[cat]
             if sum(q.values()) == 0:
                 raise ValueError(f'{name}: use Withdraw school for complete cancellation')
         else:
             raise ValueError('Unsupported change type')
         after = sum(effective[name].values()) if name in effective else 0
         audit.append({'school': name, 'timestamp': ch.timestamp.isoformat(), 'type': ch.kind,
-                      'before': before, 'after': after, 'released': released, 'comments': ch.comments})
+                      'before': before, 'after': after, 'released': released, 'comments': ch.comments,
+                      **({'quota_reconciliation': reconciliation} if reconciliation is not None else {})})
     schools = []
     for name, q in effective.items():
         r = current[name]
+        retained_counts = Counter()
+        for pid, owner in surviving.items():
+            if owner == name:
+                retained_counts[positions[pid].category] += positions[pid].seats
+        if any(retained_counts[cat] and not q[cat] for cat in CATEGORIES):
+            # Old code rejected this at the end of the batch. A legitimate
+            # surrender can leave a retained position in a category that had
+            # fewer originally requested seats. Reconcile only when necessary.
+            candidate = {cat:retained_counts[cat]+sum(counts[cat] for _,counts in batches[name]) for cat in CATEGORIES}
+            if sum(candidate.values()) != sum(q.values()):
+                raise ValueError(f'{name}: cannot reconcile retained positions and category totals')
+            last = next((a for a in reversed(audit) if a['school']==name and a['type']=='Remove delegates'), None)
+            if last is None:
+                raise ValueError(f'{name}: retained positions are in an excluded category')
+            # The original requested values are preserved in the immutable
+            # registration; the adjustment is visible in this audit record.
+            returned = Counter()
+            for pid in last['released']:
+                returned[positions[pid].category] += positions[pid].seats
+            last['quota_reconciliation'] = {'previous_requested':dict(q), 'returned':dict(returned), 'remaining_requested':dict(candidate), 'basis':'End-of-batch quantities before reconciliation'}
+            q.update(candidate)
         # Revalidate rather than relying on Pydantic model_copy for constraints.
         fields = r.model_dump(by_alias=True)
         fields.update({'Total delegates': sum(q.values()), 'Crisis requested': q['Crisis'],

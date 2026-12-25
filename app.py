@@ -87,7 +87,7 @@ with st.sidebar:
     if not locked:
         with st.expander('Advanced settings'):
             seconds = st.selectbox('Calculation time (seconds)', [15,30,60,120], index=2, key='budget-'+project.name)
-            st.caption('Longer runs may improve assignment quality. A valid draft does not require a proven best possible solution.')
+            st.caption('Longer runs may improve committee preference matching. Exact category quantities take priority.')
     st.divider()
     st.caption('Initial assignments and subsequent revisions are saved locally.')
 
@@ -154,7 +154,7 @@ with overview:
 
 with requests_tab:
     st.subheader('School requests')
-    st.caption('Review each comment before approving. Pending and rejected requests do not affect assignments.')
+    st.caption('Review each comment before approving. Pending and rejected requests do not affect assignments. Decisions are saved with the next successful draft; closing the application first loses unsaved decisions.')
     if rows:
         st.dataframe(pd.DataFrame([{'#': i+1, 'School': r['School'], 'Decision': r['Status'],
             'Review': readiness(conf,r), 'Target': r['Target'], 'Source comment / review reason': r['Reason']}
@@ -225,8 +225,13 @@ with assignments_tab:
         a.metric('Assigned delegates',assigned)
         b.metric('Open seats',capacity-assigned)
         c.metric('Saved pinned positions',sum(r['Pin'] for r in positions))
+        if draft['solver']['moved']:
+            if draft['solver']['category_proven']:
+                st.warning(f"{draft['solver']['moved']} seats differ from the requested category quantities. Review School Summary before locking.")
+            else:
+                st.warning('Some category quantities differ and a better fit may exist. Recalculate before locking.')
         with st.expander('Calculation details'):
-            st.write(f"Solver status: {draft['solver']['status']} · Category reallocations: {draft['solver']['moved']} · Quality optimum proven: {draft['solver']['quality_proven']}")
+            st.write(f"Solver status: {draft['solver']['status']} · Category reallocations: {draft['solver']['moved']} · Saved objective optimum proven: {draft['solver']['quality_proven']}")
         if locked:
             st.dataframe(pos_frame, hide_index=True, use_container_width=True, height=480)
         else:

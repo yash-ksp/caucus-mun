@@ -59,11 +59,14 @@ def render(project, conf, locked):
             st.write(f'{len(schools)} active schools · {sum(r.total for r in schools)} delegates · {len(surviving)} preserved positions')
             if audit:
                 st.dataframe(pd.DataFrame([{'School':r['school'],'Change':r['type'],'Before':r['before'],'After':r['after'],'Released positions':'; '.join(r['released'])} for r in audit]),hide_index=True,use_container_width=True)
+                for r in audit:
+                    if r.get('quota_reconciliation'):
+                        st.warning(f"{r['school']}: returned positions differ from original requested categories. Remaining category quantities reflect retained positions plus unallocated requests: {r['quota_reconciliation']['remaining_requested']}.")
             else:
                 st.caption('No newly confirmed amendments; only the selected registration round will be added.')
             if st.button('Generate revised assignments',type='primary',key=key+'-generate'):
                 with st.spinner('Calculating revised assignments…'):
-                    result,path = rw.generate(project,conf,updated,order,budget,requests=request_rows)
+                    result,path = rw.generate(project,conf,updated,order,budget,requests=request_rows,expected_parent=parent)
                 if path:
                     st.rerun()
                 else:
@@ -77,8 +80,16 @@ def render(project, conf, locked):
         st.markdown(f"**Revision {draft['revision']} — {names[draft['round']]} draft**")
         regs = rev.parse_regs(draft)
         st.write(f'{len(regs)} active schools · {sum(r.total for r in regs)} delegates · {len(draft["surviving"])} preserved positions')
+        if draft['solver']['moved']:
+            if draft['solver']['category_proven']:
+                st.warning(f"{draft['solver']['moved']} seats differ from requested category quantities. Review before locking.")
+            else:
+                st.warning('Some category quantities differ and a better fit may exist. Recalculate before locking.')
         if draft['audit']:
             st.dataframe(pd.DataFrame([{'School':r['school'],'Change':r['type'],'Before':r['before'],'After':r['after'],'Released positions':'; '.join(r['released'])} for r in draft['audit']]),hide_index=True,use_container_width=True)
+            for r in draft['audit']:
+                if r.get('quota_reconciliation'):
+                    st.warning(f"{r['school']}: category quantities reconciled to retained positions and unallocated requests: {r['quota_reconciliation']['remaining_requested']}.")
         frame=pd.DataFrame(rw.positions(conf,draft))
         committee=st.selectbox('Filter by committee',['All committees']+[c.name for c in conf.committees],key=key+'-committee')
         school=st.selectbox('Filter by school',['All schools']+sorted(r.school for r in regs),key=key+'-school')
@@ -121,22 +132,22 @@ def render(project, conf, locked):
                 st.error(str(exc))
         try:
             if not dirty:
-                master = rw.report_bytes(project,conf,draft['revision'])
-                render_export(st, project, master, lambda: revision_bundle(project,conf,draft['revision'],master),
+                master = rw.report_bytes(project,conf,draft['revision'],expected=draft)
+                render_export(st, project, master, lambda: revision_bundle(project,conf,draft['revision'],master,expected=draft),
                               filename=f"revision_{draft['revision']:03d}_draft.zip",
                               master_filename=f"revision_{draft['revision']:03d}_draft.xlsx",
-                              key=key+'-draft-export', master_label='Download master revision workbook')
+                              key=edit_key+'-draft-export', master_label='Download master revision workbook')
         except Exception as exc:
             st.error(str(exc))
         token=draft['created_at']
         confirm=st.checkbox('I have reviewed this revision and want to lock it.',key=key+'-confirm-'+token)
         if st.button('Lock revised assignments',disabled=dirty or not confirm,type='primary',key=key+'-lock-'+token):
             try:
-                rw.approve(project,conf); st.rerun()
+                rw.approve(project,conf,expected=draft); st.rerun()
             except Exception as exc: st.error(str(exc))
         if st.button('Archive draft and start again',key=key+'-archive-'+token):
             try:
-                rw.archive(project,conf); st.rerun()
+                rw.archive(project,conf,expected=draft); st.rerun()
             except Exception as exc: st.error(str(exc))
     with st.expander('Locked revision history'):
         number=st.selectbox('Revision',[r['revision'] for r in chain],index=len(chain)-1,key=key+'-history')

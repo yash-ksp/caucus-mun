@@ -1,8 +1,7 @@
-"""Draft quality optimization; all scores and weights are experimental.
+"""Category-first position allocation with seat-weighted ranking preferences.
 
-Never writes to a workbook or releases assignments. The lifecycle simulation
-can supply prior-round committee counts as lower bounds. Special requests
-and registration changes remain unsupported.
+Mandatory constraints and approved requests take precedence. Diversity and
+occupancy are descriptive diagnostics, not optimization objectives.
 """
 import argparse
 from dataclasses import dataclass
@@ -15,7 +14,9 @@ from .optimizer import build_model, check_solution, category_moves, select_regis
 from .models import CATEGORIES
 
 SCALE = 10_000  # basis points (100.00%)
-WEIGHTS = (45, 20, 25, 10)  # average preference, worst school, diversity, balance
+LEGACY_WEIGHTS = (45, 20, 25, 10)
+OBJECTIVE_VERSION = "seat-preference-v1"
+LEGACY_OBJECTIVE = "legacy-composite-v1"
 QUALITY_RULES = {
     'Count JCC sides separately for diversity': 'Yes',
     'Committee diversity vs. rankings': 'Balanced',
@@ -68,14 +69,30 @@ def metrics(conf, schools, allocation):
         diff = abs(cat_cap[c.category] * people[c.name] - c.capacity * cat_people[c.category])
         balance.append(SCALE - diff * SCALE // (c.capacity * cat_cap[c.category]))
     n, m = len(schools), len(conf.committees)
-    a, b, d, e = WEIGHTS
-    objective = a*m*sum(prefs) + b*n*m*min(prefs) + d*m*sum(diversity) + e*n*sum(balance)
+    a, b, d, e = LEGACY_WEIGHTS
+    legacy = a*m*sum(prefs) + b*n*m*min(prefs) + d*m*sum(diversity) + e*n*sum(balance)
+    objective = sum(raw.values())
+    total = sum(r.total for r in schools)
+    ranked = top_three = first_choice = 0
+    for r in schools:
+        for c in conf.committees:
+            target = (c.jcc_group or c.name).casefold()
+            names = [name.casefold() for name in r.rankings[c.category]]
+            if target in names:
+                seats = allocation.get((r.school, c.name), 0) * c.delegates_per_position
+                ranked += seats
+                top_three += seats if names.index(target) < 3 else 0
+                first_choice += seats if names.index(target) == 0 else 0
     return {
         'preference': sum(prefs)/n/100,
         'worst_school': min(prefs)/100,
         'diversity': sum(diversity)/n/100,
         'occupancy_balance': sum(balance)/m/100,
-        'quality': objective/(n*m*SCALE),
+        'quality': objective/total,
+        'legacy_quality': legacy/(n*m*SCALE),
+        'ranked_seat_percent': 100*ranked/total,
+        'top_three_seat_percent': 100*top_three/total,
+        'first_choice_seat_percent': 100*first_choice/total,
         'objective': objective,
         'raw_preferences': raw,
         'people': people,
@@ -95,6 +112,7 @@ class QualityResult:
     diagnostics: object | None = None
     soft_deviation: int | None = None
     soft_proven: bool = False
+    objective_version: str = OBJECTIVE_VERSION
 
 
 def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locked_counts=None, priority_batches=None, reserved_counts=None, special_requests=()):
@@ -157,7 +175,18 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
             raise RuntimeError('Independent constraint checks failed: ' + '; '.join(violations))
         return name, allocation
 
-    status, best = run(sum(deviations), minimize=True)
+    # Direct linear seat-score objective, without thousands of presence flags,
+    # normalized school scores, occupancy variables or a worst-school bottleneck.
+    raw = {r.school: sum(x[r.school, c.name]*c.delegates_per_position*preference_points(r, c)
+                         for c in conf.committees) for r in schools}
+    objective = sum(raw.values())
+    # When no soft requests intervene, combine the first two priorities exactly:
+    # even one unit of category deviation outweighs the entire possible range
+    # of preference scores. This improves the first incumbent as well.
+    category_weight = 100*sum(r.total for r in schools) + 1
+    first_objective = sum(deviations) if penalties else category_weight*sum(deviations) - objective
+    status, best = run(first_objective, minimize=True)
+    first_optimal = status == 'OPTIMAL' 
     if best is None:
         if status == 'INFEASIBLE':
             from .diagnostics import safe_diagnose, Diagnosis, Finding
@@ -181,7 +210,7 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
     if not category_proven:
         return result
     model.add(sum(deviations) == 2*moved)
-    if penalties:
+    if penalties and result.soft_deviation:
         status, candidate = run(sum(penalties), minimize=True, hint=best)
         if status in ('MODEL_INVALID', 'INFEASIBLE'):
             raise RuntimeError(f'Soft request stage unexpectedly returned {status}')
@@ -196,65 +225,29 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
         result.soft_proven = status == 'OPTIMAL' or result.soft_deviation == 0
         if not result.soft_proven:
             return result
+    if penalties:
         model.add(sum(penalties) == result.soft_deviation)
         fixed_soft = result.soft_deviation
 
-    # Exact floor division expressed as linear inequalities; the denominator
-    # is always a positive constant. Avoids nonlinear integer division.
-    def floor_ratio(target, numerator, denominator):
-        model.add(denominator*target <= numerator)
-        model.add(denominator*target >= numerator - denominator + 1)
-
-    prefs, diversity, balance, raw = [], [], [], {}
-    people = {c.name: sum(x[r.school, c.name] for r in schools)*c.delegates_per_position
-              for c in conf.committees}
-    for i, r in enumerate(schools):
-        raw_score = sum(x[r.school, c.name]*c.delegates_per_position*preference_points(r, c)
-                        for c in conf.committees)
-        raw_var = model.new_int_var(0, 100*r.total, f'raw_pref_{i}')
-        model.add(raw_var == raw_score)
-        raw[r.school] = raw_var
-        score = model.new_int_var(0, SCALE, f'pref_{i}')
-        floor_ratio(score, 100*raw_var, r.total)
-        prefs.append(score)
-        present = []
-        for j, c in enumerate(conf.committees):
-            used = model.new_bool_var(f'present_{i}_{j}')
-            model.add(x[r.school, c.name] >= 1).only_enforce_if(used)
-            model.add(x[r.school, c.name] == 0).only_enforce_if(used.Not())
-            present.append(used)
-        div = model.new_int_var(0, SCALE, f'diversity_{i}')
-        count = model.new_int_var(0, diversity_denominator(conf, r), f'count_{i}')
-        model.add(count == sum(present))
-        floor_ratio(div, SCALE*count, diversity_denominator(conf, r))
-        diversity.append(div)
-    worst = model.new_int_var(0, SCALE, 'worst_school')
-    model.add_min_equality(worst, prefs)
-    for j, c in enumerate(conf.committees):
-        capacity = sum(k.capacity for k in conf.committees if k.category == c.category)
-        assigned = sum(people[k.name] for k in conf.committees if k.category == c.category)
-        bound = capacity*c.capacity
-        diff = model.new_int_var(0, bound, f'occupancy_diff_{j}')
-        model.add_abs_equality(diff, capacity*people[c.name]-c.capacity*assigned)
-        gap = model.new_int_var(0, SCALE, f'occupancy_gap_{j}')
-        floor_ratio(gap, diff*SCALE, bound)
-        balance.append(SCALE-gap)
-    a, b, d, e = WEIGHTS
-    objective = a*m*sum(prefs)+b*n*m*worst+d*m*sum(diversity)+e*n*sum(balance)
-    status, candidate = run(objective, hint=best)
-    if candidate is None:
-        if status in ('MODEL_INVALID', 'INFEASIBLE'):
-            raise RuntimeError(f'Quality stage unexpectedly returned {status}')
-        return result
-    before = metrics(conf, schools, best)['objective']
-    after = metrics(conf, schools, candidate)['objective']
-    if after >= before:
-        best = candidate
-        result.allocations = best
-    elif status == 'OPTIMAL':
-        raise RuntimeError('Quality optimum contradicts feasible incumbent')
-    if status != 'OPTIMAL':
-        return result
+    before = sum(metrics(conf, schools, best)['raw_preferences'].values())
+    if not penalties and first_optimal:
+        after = before
+    else:
+        status, candidate = run(objective, hint=best)
+        if candidate is None:
+            if status in ('MODEL_INVALID', 'INFEASIBLE'):
+                raise RuntimeError(f'Preference stage unexpectedly returned {status}')
+            return result
+        after = metrics(conf, schools, candidate)['objective']
+        if category_moves(conf, schools, candidate) != moved:
+            raise RuntimeError('Preference stage changed category minimum')
+        if after >= before:
+            best = candidate
+            result.allocations = best
+        elif status == 'OPTIMAL':
+            raise RuntimeError('Preference optimum contradicts feasible incumbent')
+        if status != 'OPTIMAL':
+            return result
     result.quality_proven = True
     model.add(objective == after)
 
@@ -352,7 +345,7 @@ def main():
             return 2 if result.status == 'INFEASIBLE' else 3
         print('Schools:', len(schools), '| Requested delegates:', sum(r.total for r in schools))
         print('Category reallocations:', result.moved, '| Minimum proven:', result.category_proven)
-        print('Quality optimum proven:', result.quality_proven)
+        print('Preference optimum proven:', result.quality_proven)
         print(f'Registration priority stages proven: {result.ties_completed}/{result.total_ties}')
         print('Independent constraint checks: PASS')
         q = metrics(conf, schools, result.allocations)
@@ -363,7 +356,7 @@ def main():
                 base = metrics(conf, schools, b.allocations)
                 print('Separate baseline category reallocations:', base['category_moves'])
         print(f'\n{"Metric":27} {"Baseline":>12} {"Quality draft":>15}')
-        for key in ('preference', 'worst_school', 'diversity', 'occupancy_balance', 'quality'):
+        for key in ('preference', 'worst_school', 'diversity', 'occupancy_balance', 'quality', 'ranked_seat_percent', 'top_three_seat_percent'):
             old = f'{base[key]:.2f}' if base else '--'
             print(f'{key:27} {old:>12} {q[key]:15.2f}')
         print('\nCommittee occupancy:')

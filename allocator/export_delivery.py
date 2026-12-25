@@ -5,8 +5,10 @@ from tempfile import mkstemp
 from zipfile import ZipFile, BadZipFile
 import os
 import re
+from .project_guard import exclusive
 
 
+@exclusive
 def save_package(project, filename, data):
     """Save privately within the project, never replacing an existing export."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+\.zip', filename):

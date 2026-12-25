@@ -4,7 +4,7 @@ import csv
 import hashlib
 import json
 import re
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from pathlib import Path
 from .special_requests import HEADERS
 
@@ -44,10 +44,28 @@ def catalog(conf):
     return sorted(entries,key=lambda e:(-len(e[0]),e[0]))
 
 
+# Explicit aliases only; never fuzzy-match arbitrary committee names. A configured
+# exact name always wins over an alias. Canonical targets remain unchanged.
+ALIASES = {
+    'who': ('W.H.O.', 'World Health Organization', 'World Health Organisation'),
+    'disec': ('D.I.S.E.C.', 'Disarmament and International Security Committee'),
+    'unodc': ('U.N.O.D.C.', 'United Nations Office on Drugs and Crime'),
+    'eu': ('E.U.', 'European Union'),
+    'icj': ('I.C.J.', 'International Court of Justice'),
+    'security council': ('UNSC', 'U.N.S.C.', 'United Nations Security Council'),
+}
+
+
 def find_targets(text, entries):
     hits = []
     for name,kind,committees in entries:
         for m in re.finditer(r'(?<!\w)'+re.escape(name)+r'(?!\w)',text,re.I):
+            if not any(m.start()<end and m.end()>start for start,end,*_ in hits):
+                hits.append((m.start(),m.end(),name,kind,committees))
+    aliases = [(alias, name, kind, committees) for name,kind,committees in entries
+               if kind == 'Committee' for alias in ALIASES.get(name.casefold(), ())]
+    for alias,name,kind,committees in sorted(aliases, key=lambda a: -len(a[0])):
+        for m in re.finditer(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',text,re.I):
             if not any(m.start()<end and m.end()>start for start,end,*_ in hits):
                 hits.append((m.start(),m.end(),name,kind,committees))
     return sorted(hits)
@@ -85,11 +103,11 @@ def parse_comment(conf, school, source):
         text=re.sub(r'\s+',' ',text).strip().rstrip('.!?').strip()
         text=re.sub(r'\s+([,;])',r'\1',text)
         text=re.sub(r'\bthe\s+@','@',text)
-        text=re.sub(r'^please\s+','',text)
-        text=re.sub(r',?\s+please$','',text)
+        text=re.sub(r'^(?:please|pls|plz),?\s+','',text)
+        text=re.sub(r',?\s+(?:please|pls|plz)$','',text)
         # Explicit exclusions; 'avoid' is deliberately soft, 'no' is hard proposal.
-        hard = [r'(?:do not|don\'t) assign (?:us|our delegates|our school)(?: to)? @',r'(?:exclude|no) @(?: even though we included it in the ranking)?',r'we cannot participate in @(?: under any circumstances)?']
-        soft = [r'avoid @(?: if possible|; our students have limited crisis experience)?',r'we would prefer no @(?: assignments)?']
+        hard = [r'(?:do not|don\'t) assign (?:us|our delegates|our school)(?: to)? @',r'(?:exclude|no) @(?: even though we included it in the ranking)?',r'we cannot participate in @(?: under any circumstances)?',r"(?:do not|don't) (?:put|place) (?:us|our delegates|our school) in @"]
+        soft = [r'avoid @(?: if possible|; our students have limited crisis experience)?',r'we would prefer no @(?: assignments)?',r'no @,? if possible']
         if any(re.fullmatch(p,text) for p in hard+soft):
             proposals.append(Proposal(school,source,clause,kind,target,'Maximum',0,'People','Hard' if any(re.fullmatch(p,text) for p in hard) else 'Soft')); continue
         # 'Prefer X' is a request for at least one position, not a ranking rewrite.
@@ -115,9 +133,25 @@ def parse_comment(conf, school, source):
             if len(committees)!=1 or committees[0].delegates_per_position!=2 or (unit,q) not in [('People',2),('Positions',1)]:
                 proposals.append(unresolved('Togetherness qualifier requires clarification.',relation=relation,quantity=q,unit=unit,strength=strength)); continue
         proposals.append(Proposal(school,source,clause,kind,target,relation,q,unit,strength))
-    # Cross-sentence conditional/referential language is retained for review, never approved automatically.
+    # A later sentence can qualify, reverse or contradict an earlier request.
+    # Keep independently worded requests, but abstain on dependent/corrective
+    # sentences and differing clauses concerning the same target.
+    dependent = any(re.match(r"^(?:unless|if\b|but\b|however|actually|otherwise|instead|except|although|not\b|ignore|scratch|correction|i meant|we meant|we changed|we can do|we can accept|only if|on second thought)\b", p.clause, re.I) for p in proposals[1:])
+    dependent = dependent or (len(proposals)>1 and any(not p.ready and re.search(
+        r"\b(?:unless|if|otherwise|instead|actually|correction|ignore|approve|changed our mind|on second thought)\b", p.clause, re.I)
+        for p in proposals))
+    dependent = dependent or (len(proposals)>1 and any(not p.ready and not p.target
+        and not re.fullmatch(r'(?:thanks|thank you|many thanks|thanks so much)[.! ]*', p.clause, re.I)
+        for p in proposals))
+    repeated = {p.target.casefold() for p in proposals if p.target and any(
+        q.target.casefold()==p.target.casefold() and q.clause!=p.clause for q in proposals)}
+    def caution(p):
+        if dependent or p.target.casefold() in repeated:
+            return replace(p, relation='', quantity=None, unit='', strength='',
+                issue='Cross-sentence qualification or repeated target; review the complete comment.')
+        return p
     # Deduplicate exact repetitions to keep stable unique IDs.
-    return list(dict.fromkeys(proposals))
+    return list(dict.fromkeys(caution(p) for p in proposals))
 
 
 def extract(conf):
