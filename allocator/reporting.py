@@ -18,6 +18,7 @@ from .models import CATEGORIES
 from .optimizer import check_solution, select_registrations
 from .quality import metrics, preference_points, priority_order, solve_quality
 from .validation import validate
+from .position_randomization import DEFAULT_POSITION_SEED, shuffled_position_ids
 
 
 @dataclass(frozen=True)
@@ -31,8 +32,8 @@ class Position:
     school: str | None
 
 
-def assign_positions(conf, schools, allocation):
-    """Map committee counts to unique available positions, deterministically."""
+def assign_positions(conf, schools, allocation, *, seed=DEFAULT_POSITION_SEED):
+    """Map committee counts to seeded, pseudorandom positions; retain inventory order."""
     errors = check_solution(conf, schools, allocation)
     if errors:
         raise ValueError('Invalid allocation: ' + '; '.join(errors))
@@ -47,10 +48,11 @@ def assign_positions(conf, schools, allocation):
             raise ValueError(f'{c.name}: invalid position inventory')
         owners = [r.school for r in ordered
                   for _ in range(allocation.get((r.school, c.name), 0))]
-        owners += [None] * (c.positions - len(owners))
-        for j, (name, school) in enumerate(zip(names, owners), 1):
-            rows.append(Position(f'C{i:02d}-P{j:03d}', c.name, c.category,
-                                 c.jcc_group, name, c.delegates_per_position, school))
+        ids = [f'C{i:02d}-P{j:03d}' for j in range(1, c.positions + 1)]
+        assigned = dict(zip(shuffled_position_ids(ids, c.name, seed=seed), owners))
+        for pid, name in zip(ids, names):
+            rows.append(Position(pid, c.name, c.category, c.jcc_group, name,
+                                 c.delegates_per_position, assigned.get(pid)))
     errors = check_positions(conf, schools, allocation, rows)
     if errors:
         raise ValueError('Invalid position assignments: ' + '; '.join(errors))

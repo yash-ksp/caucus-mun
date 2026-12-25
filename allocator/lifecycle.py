@@ -17,6 +17,7 @@ from .optimizer import check_solution, category_moves
 from .quality import QualityResult, priority_order, solve_quality
 from .reporting import assign_positions, check_positions, export_report
 from .validation import validate
+from .position_randomization import DEFAULT_POSITION_SEED, shuffled_position_ids
 
 VERSION = 1
 
@@ -73,7 +74,7 @@ def assert_preserved(previous, current):
             raise ValueError(f'Simulated lock violated: {pid} ({school})')
 
 
-def fill_positions(conf, schools, allocation, previous):
+def fill_positions(conf, schools, allocation, previous, *, seed=DEFAULT_POSITION_SEED):
     """Reserve exact prior positions before assigning any remaining ones."""
     errors = check_solution(conf, schools, allocation)
     if errors:
@@ -87,7 +88,9 @@ def fill_positions(conf, schools, allocation, previous):
     owners = dict(previous)
     rows = inventory(conf)
     for committee in conf.committees:
-        free = iter(p.id for p in rows if p.committee == committee.name and p.id not in owners)
+        free = iter(shuffled_position_ids(
+            (p.id for p in rows if p.committee == committee.name and p.id not in owners),
+            committee.name, seed=seed))
         for school in priority_order(conf, schools):
             for _ in range(remaining.get((school.school, committee.name), 0)):
                 pid = next(free, None)

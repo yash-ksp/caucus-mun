@@ -98,7 +98,7 @@ def test_end_to_end_changes(tiny,tmp_path):
     result,path=run_changes(tiny,update(tiny,e),state,2,tmp_path/'amended',time_limit=10)
     assert path and result.status in ('FEASIBLE','OPTIMAL')
     saved=json.loads((path/'state.json').read_text())
-    assert all(saved['owners'][pid]==owner for pid,owner in prior(tiny).items())
+    assert all(saved['owners'][pid]==owner for pid,owner in data['owners'].items())
     assert saved['effective_registrations'][0]['total']==6
     wb=load_workbook(path/'allocation.xlsx',data_only=True)
     assert 'Changes Applied' in wb.sheetnames
