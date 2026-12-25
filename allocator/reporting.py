@@ -210,13 +210,17 @@ def build_report(conf, schools, result, scope, *, rows=None, locked_ids=()):
     return wb
 
 
-def export_report(conf, schools, result, scope, path, *, rows=None, locked_ids=(), reservations=()):
+def export_report(conf, schools, result, scope, path, *, rows=None, locked_ids=(), reservations=(), requests=()):
     path = Path(path)
     if path.suffix.lower() != '.xlsx':
         raise ValueError('Report filename must end in .xlsx')
     wb = build_report(conf, schools, result, scope, rows=rows, locked_ids=locked_ids)
     from .reservations import add_reservation_report
     add_reservation_report(wb, reservations)
+    if requests:
+        from .request_state import add_state_report
+        add_state_report(wb, conf, conf, schools, result, requests,
+                         'SIMULATION ONLY: approved structured requests and any listed reservations applied; prior locks preserved; raw comments and registration changes not applied.')
     path.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive creation: never overwrite an existing report or input workbook.
     with path.open('xb') as stream:
@@ -252,6 +256,8 @@ def main():
         print('Solver status:', result.status)
         if not result.allocations:
             print('No export: no valid allocation established.')
+            from .diagnostics import print_diagnostics
+            print_diagnostics(result.diagnostics)
             return 2 if result.status == 'INFEASIBLE' else 3
         schools = select_registrations(conf, args.scope)
         path = export_report(conf, schools, result, args.scope, args.output)

@@ -27,6 +27,9 @@ from .quality import solve_quality, QualityResult
 from .reporting import build_report, check_positions, _table
 from .reservations import read_reservations, reservation_owners, add_reservation_report
 
+from .special_requests import read_requests
+from .request_state import review_rows, active_requests, saved_fields, verify_requests, add_state_report
+
 VERSION = 1
 MODE = 'REVISION_SIMULATION'
 
@@ -119,14 +122,15 @@ def initial_state(base, legacy_dir, order, directory):
     prior = prior_owners(base, legacy_dir, order)
     locked = read_snapshot(base, legacy_dir, order, 'locked', prior)
     draft = read_snapshot(base, legacy_dir, order, 'draft', prior)
-    if draft['owners'] != locked['owners'] or draft['solver'] != locked['solver'] or draft.get('reservations', []) != locked.get('reservations', []):
+    if draft['owners'] != locked['owners'] or draft['solver'] != locked['solver'] or draft.get('reservations', []) != locked.get('reservations', []) or draft.get('requests', []) != locked.get('requests', []) or draft.get('request_proof') != locked.get('request_proof'):
         raise ValueError('Legacy lock differs from its draft')
     schools = schools_through(base, order)
     data = {'version': VERSION, 'mode': MODE, 'base': fingerprint(base), 'revision': 0,
             'kind': 'locked', 'round': order, 'parent': None, 'created_at': stamp(),
             'locked_at': stamp(), 'registrations': dump_models(schools), 'owners': locked['owners'],
             'events': [], 'audit': [], 'surviving': {}, 'solver': locked['solver'],
-            **({'reservations': locked['reservations']} if locked.get('reservations') else {})}
+            **({'reservations': locked['reservations']} if locked.get('reservations') else {}),
+            **({k: locked[k] for k in ('requests', 'request_proof')} if locked.get('requests') else {})}
     check_root(base, data)
     path = path_for(directory, 0, 'locked')
     write_once(path, data)
@@ -141,7 +145,8 @@ def check_root(base, data):
         raise ValueError('Invalid initial revision')
     reserved = reservation_owners(base, schools, {}, data.get('reservations', []))
     assert_preserved(reserved, data['owners'])
-    check_allocation(base, data, schools, {}, len(schools))
+    _, result = check_allocation(base, data, schools, {}, len(schools))
+    verify_requests(base, base, schools, data, result)
 
 
 def new_events(parent, updated):
@@ -164,7 +169,7 @@ def new_events(parent, updated):
     return old, fresh
 
 
-def prepare_revision(base, parent, updated, order):
+def prepare_revision(base, parent, updated, order, *, review_changed=False):
     check_supported(base)
     if fingerprint(base.model_copy(update={'changes': []})) != fingerprint(updated.model_copy(update={'changes': []})):
         raise ValueError('Only the Changes tab may differ from the frozen baseline')
@@ -175,7 +180,7 @@ def prepare_revision(base, parent, updated, order):
     if order not in allowed:
         raise ValueError('Revision must stay in the current round or advance one configured round')
     old, fresh = new_events(parent, updated)
-    if not fresh and order == old_round:
+    if not fresh and order == old_round and not review_changed:
         raise ValueError('No new confirmed changes for this round')
     # Schools already withdrawn must not be reintroduced from the original workbook.
     original_scope = {r.school for r in schools_through(base, old_round)}
@@ -192,12 +197,14 @@ def verify_draft(base, parent, data):
     if data['parent'] != digest(parent):
         raise ValueError('Revision parent does not match current lock')
     updated = base.model_copy(update={'changes': [Change.model_validate(e) for e in data['events']]})
-    conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, data['round'])
+    rows_review = review_rows(base, parent.get('requests', []), data.get('requests', []))
+    conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, data['round'], review_changed=rows_review != parent.get('requests', []))
     if (data['registrations'] != dump_models(schools) or data['surviving'] != surviving
             or data['audit'] != audit or data['events'] != events):
         raise ValueError('Saved revision differs from replayed changes')
     reserved = reservation_owners(conf, schools, surviving, data.get('reservations', []))
     rows, result = check_allocation(conf, data, schools, dict(surviving, **reserved), len(batches))
+    verify_requests(base, conf, schools, data, result)
     return conf, schools, rows, result
 
 
@@ -221,16 +228,19 @@ def load_chain(base, directory):
     return chain
 
 
-def create_draft(base, updated, directory, order, time_limit=60, *, reservations=None):
+def create_draft(base, updated, directory, order, time_limit=60, *, reservations=None, requests=None):
     parent = load_chain(base, directory)[-1]
     number = parent['revision']+1
     path = path_for(directory, number, 'draft')
     if path.exists():
         raise FileExistsError('An uncommitted draft exists; lock it or use a separate simulation directory')
-    conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, order)
+    requests = review_rows(base, parent.get('requests', []), requests)
+    conf, schools, surviving, audit, batches, events = prepare_revision(base, parent, updated, order, review_changed=requests != parent.get('requests', []))
+    active = active_requests(base, schools, requests)
     reserved = reservation_owners(conf, schools, surviving, reservations or [])
     if schools:
         extra = {'reserved_counts': counts_from_owners(conf, reserved)} if reserved else {}
+        if active: extra['special_requests'] = active
         result = solve_quality(conf, time_limit=time_limit, schools=schools,
                                locked_counts=counts_from_owners(conf, surviving), priority_batches=batches, **extra)
         if not result.allocations:
@@ -238,13 +248,13 @@ def create_draft(base, updated, directory, order, time_limit=60, *, reservations
         owners = fill_positions(conf, schools, result.allocations, dict(surviving, **reserved))
     else:
         # All schools withdrawn: an empty valid allocation; no quality optimization required.
-        result = QualityResult('OPTIMAL', {}, 0, True, True, 0, 0)
+        result = QualityResult('OPTIMAL', {}, 0, True, True, 0, 0, soft_deviation=0, soft_proven=True)
         owners = {}
     data = {'version': VERSION, 'mode': MODE, 'base': fingerprint(base), 'revision': number,
             'kind': 'draft', 'round': order, 'parent': digest(parent), 'created_at': stamp(),
             'registrations': dump_models(schools), 'owners': owners, 'events': events,
             'audit': audit, 'surviving': surviving, 'solver': solver_meta(result),
-            **({'reservations': reservations} if reservations else {})}
+            **({'reservations': reservations} if reservations else {}), **saved_fields(requests, result)}
     verify_draft(base, parent, data)
     write_once(path, data)
     return result, path
@@ -307,6 +317,8 @@ def export_revision(base, directory, number, output):
            [[a['school'],a['timestamp'],a['type'],a['before'],a['after'],'; '.join(a['released']),a['comments']] for a in history],
            [28,25,22,12,12,55,70])
     add_reservation_report(wb, data.get('reservations', []))
+    add_state_report(wb, base, conf, schools, result, data.get('requests', []),
+                     'SIMULATION ONLY: confirmed changes and approved structured requests applied; listed reservations and surviving locks preserved; raw comments not interpreted. Not releasable.')
     output = Path(output)
     if output.suffix.lower() != '.xlsx':
         raise ValueError('Report must be an .xlsx file')
@@ -332,7 +344,10 @@ def print_state(data, base):
     for a in data['audit']:
         print(f"  {a['school']}: {a['type']} ({a['before']} -> {a['after']}); released {len(a['released'])} positions")
     print('Manual reservations applied this revision:', len(data.get('reservations', [])))
-    print('Independent allocation, inventory and surviving lock checks: PASS')
+    print('Approved special requests in scope:', len(active_requests(base, parse_regs(data), data.get('requests', []))))
+    if data.get('requests'):
+        print('Soft request deviation:', data['request_proof']['soft_deviation'], '| Minimum proven:', data['request_proof']['soft_proven'])
+    print('Independent allocation, inventory, hard request and surviving lock checks: PASS')
 
 
 def load_input(path):
@@ -349,6 +364,7 @@ def main():
     p.add_argument('--state-dir', type=Path, required=True)
     p.add_argument('--from-state-dir', type=Path)
     p.add_argument('--updates', type=Path)
+    p.add_argument('--requests', type=Path, help='Full administrator review CSV; omit to inherit')
     p.add_argument('--reservations', type=Path, help='Approved draft reservations CSV')
     p.add_argument('--round', type=int)
     p.add_argument('--revision', type=int)
@@ -359,6 +375,8 @@ def main():
     try:
         base = load_input(a.workbook)
         print('SIMULATION ONLY — comments not interpreted; no real release.')
+        if a.requests and a.action != 'draft':
+            raise ValueError('--requests is only supported for draft')
         if a.reservations and a.action != 'draft':
             raise ValueError('--reservations is only supported for draft')
         if a.action == 'init':
@@ -374,10 +392,12 @@ def main():
                 raise ValueError('Provide --updates and --round for draft')
             updated = load_input(a.updates)
             records = read_reservations(a.reservations) if a.reservations else []
-            result, path = create_draft(base,updated,a.state_dir,a.round,a.time_limit,reservations=records)
+            result, path = create_draft(base,updated,a.state_dir,a.round,a.time_limit,reservations=records, requests=read_requests(a.requests) if a.requests else None)
             if path is None:
                 print('Solver status:',result.status)
                 print('No new state saved; previous locks unchanged.')
+                from .diagnostics import print_diagnostics
+                print_diagnostics(result.diagnostics)
                 return 2 if result.status == 'INFEASIBLE' else 3
             print_state(read_json(path),base)
             print('Saved draft:',path)

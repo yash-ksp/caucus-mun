@@ -19,6 +19,8 @@ from .reporting import assign_positions, check_positions, export_report
 from .validation import validate
 from .position_randomization import DEFAULT_POSITION_SEED, shuffled_position_ids
 from .reservations import read_reservations, reservation_owners
+from .special_requests import read_requests
+from .request_state import review_rows, active_requests, saved_fields, verify_requests
 
 VERSION = 1
 
@@ -119,7 +121,7 @@ def write_new(path, data):
         f.write(payload)
 
 
-def make_snapshot(conf, order, result, previous, *, reservations=None):
+def make_snapshot(conf, order, result, previous, *, reservations=None, requests=None):
     if result.status not in ('FEASIBLE', 'OPTIMAL') or not result.allocations:
         raise ValueError('Cannot save a draft without a valid allocation')
     schools = schools_through(conf, order)
@@ -131,7 +133,7 @@ def make_snapshot(conf, order, result, previous, *, reservations=None):
     return {'version': VERSION, 'mode': 'SIMULATION', 'kind': 'draft',
             'conference': fingerprint(conf), 'round': order,
             'created_at': datetime.now(timezone.utc).isoformat(),
-            'owners': owners, **({'reservations': reservations} if reservations else {}), 'solver': {'status': result.status, 'moved': moved,
+            'owners': owners, **({'reservations': reservations} if reservations else {}), **saved_fields(requests or [], result), 'solver': {'status': result.status, 'moved': moved,
             'category_proven': result.category_proven, 'quality_proven': result.quality_proven,
             'ties_completed': result.ties_completed, 'total_ties': result.total_ties}}
 
@@ -170,6 +172,7 @@ def check_snapshot(conf, data, order, kind, previous):
         raise ValueError('Invalid saved tie-break metadata')
     result = QualityResult(meta['status'], counts, meta['moved'], meta['category_proven'],
                            meta['quality_proven'], meta['ties_completed'], meta['total_ties'])
+    verify_requests(conf, conf, schools, data, result)
     return schools, rows, result
 
 
@@ -184,39 +187,55 @@ def read_snapshot(conf, state_dir, order, kind, previous):
 
 def prior_owners(conf, state_dir, order):
     previous = {}
+    previous_requests = []
     for r in rounds_through(conf, order)[:-1]:
         data = read_snapshot(conf, state_dir, r.order, 'locked', previous)
         # Lock must match the saved draft; no silent changes at lock time.
         draft = read_snapshot(conf, state_dir, r.order, 'draft', previous)
-        if draft['owners'] != data['owners'] or draft['solver'] != data['solver'] or draft.get('reservations', []) != data.get('reservations', []):
+        if draft['owners'] != data['owners'] or draft['solver'] != data['solver'] or draft.get('reservations', []) != data.get('reservations', []) or draft.get('requests', []) != data.get('requests', []) or draft.get('request_proof') != data.get('request_proof'):
             raise ValueError(f'Round {r.order}: lock differs from original draft')
+        previous_requests = review_rows(conf, previous_requests, data.get('requests', []))
         previous = data['owners']
     return previous
 
 
-def save_draft(conf, state_dir, order, time_limit=60.0, *, reservations=None):
+def save_draft(conf, state_dir, order, time_limit=60.0, *, reservations=None, requests=None):
     check_supported(conf)
     path = snapshot_path(state_dir, order, 'draft')
     if path.exists() or snapshot_path(state_dir, order, 'locked').exists():
         raise FileExistsError('Round already saved; choose a new simulation directory to rerun')
     previous = prior_owners(conf, state_dir, order)
     schools = schools_through(conf, order)
+    prior_rounds = rounds_through(conf, order)[:-1]
+    previous_rows = (json.loads(snapshot_path(state_dir, prior_rounds[-1].order, 'locked').read_text())
+                     .get('requests', []) if prior_rounds else [])
+    requests = review_rows(conf, previous_rows, requests)
+    active = active_requests(conf, schools, requests)
     reserved = reservation_owners(conf, schools, previous, reservations or [])
     extra = {'reserved_counts': counts_from_owners(conf, reserved)} if reserved else {}
+    if active: extra['special_requests'] = active
     result = solve_quality(conf, time_limit=time_limit, schools=schools,
                            locked_counts=counts_from_owners(conf, previous), **extra)
     if not result.allocations:
         return result, None
-    data = make_snapshot(conf, order, result, previous, reservations=reservations)
+    data = make_snapshot(conf, order, result, previous, reservations=reservations, requests=requests)
     check_snapshot(conf, data, order, 'draft', previous)
     write_new(path, data)
     return result, path
+
+
+def check_request_history(conf, state_dir, order, draft):
+    earlier = rounds_through(conf, order)[:-1]
+    prior = (json.loads(snapshot_path(state_dir, earlier[-1].order, 'locked').read_text()).get('requests', [])
+             if earlier else [])
+    review_rows(conf, prior, draft.get('requests', []))
 
 
 def lock_draft(conf, state_dir, order):
     check_supported(conf)
     previous = prior_owners(conf, state_dir, order)
     draft = read_snapshot(conf, state_dir, order, 'draft', previous)
+    check_request_history(conf, state_dir, order, draft)
     lock = dict(draft, kind='locked', locked_at=datetime.now(timezone.utc).isoformat())
     path = snapshot_path(state_dir, order, 'locked')
     write_new(path, lock)
@@ -227,16 +246,17 @@ def report_draft(conf, state_dir, order, output):
     check_supported(conf)
     previous = prior_owners(conf, state_dir, order)
     draft = read_snapshot(conf, state_dir, order, 'draft', previous)
+    check_request_history(conf, state_dir, order, draft)
     schools, rows, result = check_snapshot(conf, draft, order, 'draft', previous)
     lock_path = snapshot_path(state_dir, order, 'locked')
     if lock_path.exists():
         lock = read_snapshot(conf, state_dir, order, 'locked', previous)
-        if lock['owners'] != draft['owners'] or lock['solver'] != draft['solver'] or lock.get('reservations', []) != draft.get('reservations', []):
+        if lock['owners'] != draft['owners'] or lock['solver'] != draft['solver'] or lock.get('reservations', []) != draft.get('reservations', []) or lock.get('requests', []) != draft.get('requests', []) or lock.get('request_proof') != draft.get('request_proof'):
             raise ValueError('Lock differs from original draft')
         previous = lock['owners']
     name = rounds_through(conf, order)[-1].name
     return export_report(conf, schools, result, f'Simulation — round {order}: {name}', output,
-                         rows=rows, locked_ids=previous, reservations=draft.get('reservations', []))
+                         rows=rows, locked_ids=previous, reservations=draft.get('reservations', []), requests=draft.get('requests', []))
 
 
 def main():
@@ -247,6 +267,7 @@ def main():
     parser.add_argument('--round', type=int, required=True, dest='order')
     parser.add_argument('--time-limit', type=float, default=60.0)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--requests', type=Path, help='Full administrator review CSV; omit to inherit prior decisions')
     parser.add_argument('--reservations', type=Path, help='Approved draft reservations CSV')
     parser.add_argument('--confirm-simulation', action='store_true')
     args = parser.parse_args()
@@ -258,14 +279,18 @@ def main():
         for w in warnings:
             print('WARNING:', w)
         print('SIMULATION ONLY — no real release; comments and changes not applied.')
+        if args.requests and args.action != 'draft':
+            raise ValueError('--requests is only supported for draft')
         if args.reservations and args.action != 'draft':
             raise ValueError('--reservations is only supported for draft')
         if args.action == 'draft':
             records = read_reservations(args.reservations) if args.reservations else []
-            result, path = save_draft(conf, args.state_dir, args.order, args.time_limit, reservations=records)
+            result, path = save_draft(conf, args.state_dir, args.order, args.time_limit, reservations=records, requests=read_requests(args.requests) if args.requests else None)
             print('Solver status:', result.status)
             if path is None:
                 print('No snapshot saved. ' + ('Infeasible with current simulated locks.' if result.status == 'INFEASIBLE' else 'No valid solution established; not proof of infeasibility.'))
+                from .diagnostics import print_diagnostics
+                print_diagnostics(result.diagnostics)
                 return 2 if result.status == 'INFEASIBLE' else 3
             print('Cumulative people:', sum(r.total for r in schools_through(conf, args.order)))
             print('Category reallocations:', result.moved, '| Minimum proven:', result.category_proven)
@@ -273,6 +298,7 @@ def main():
             print(f'Registration priority stages proven: {result.ties_completed}/{result.total_ties}')
             print('Independent allocation, inventory and prior lock checks: PASS')
             print('Manual reservations applied:', len(records))
+            print('Approved special requests in scope:', len(active_requests(conf, schools_through(conf, args.order), json.loads(path.read_text()).get('requests', []))))
             print('Saved draft:', path)
         elif args.action == 'lock':
             if not args.confirm_simulation:
