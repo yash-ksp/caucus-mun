@@ -26,7 +26,8 @@ CHANGE_RULES = {'Additional delegates': 'Allowed', 'Withdrawals before release':
                 'Release surrendered positions': 'Yes'}
 
 
-def prepare_changes(base, updated, order, previous):
+def prepare_changes(base, updated, order, previous, *, active_registrations=None,
+                    allow_post_final_withdrawals=False, allow_empty=False):
     """Return effective conference, active schools, surviving locks, audit, batches."""
     check_supported(base)
     for key, value in CHANGE_RULES.items():
@@ -35,7 +36,7 @@ def prepare_changes(base, updated, order, previous):
     if fingerprint(base.model_copy(update={'changes': []})) != fingerprint(updated.model_copy(update={'changes': []})):
         raise ValueError('Only the Changes tab may differ from the frozen baseline')
     target = rounds_through(base, order)[-1].name
-    current = {r.school: r for r in schools_through(base, order)}
+    current = {r.school: r for r in (schools_through(base, order) if active_registrations is None else active_registrations)}
     names = {r.school.casefold(): r.school for r in current.values()}
     effective = {r.school: dict(r.quotas) for r in current.values()}
     positions = {p.id: p for p in inventory(base)}
@@ -58,7 +59,10 @@ def prepare_changes(base, updated, order, previous):
             raise ValueError('Duplicate or ambiguous confirmed changes at the same school/timestamp')
         seen.add(event_key)
         phase = next((p for p in base.phases if p.start <= ch.timestamp.date() <= p.end), None)
-        if phase is None or phase.round_name != target:
+        post_final = (allow_post_final_withdrawals and ch.kind != 'Add delegates'
+                      and order == max(r.order for r in base.rounds)
+                      and ch.timestamp.date() > max(p.end for p in base.phases))
+        if not post_final and (phase is None or phase.round_name != target):
             raise ValueError(f'{ch.school}: confirmed change must belong to selected round {target}')
         name = names.get(ch.school.casefold())
         if name not in effective:
@@ -77,6 +81,8 @@ def prepare_changes(base, updated, order, previous):
                 q[cat] += qty[cat]
             batches[name].append([ch.timestamp, qty.copy()])
         elif ch.kind == 'Withdraw school':
+            if ch.surrendered:
+                raise ValueError(f'{name}: full withdrawal releases every position; leave position list blank')
             released = sorted(owned)
             for pid in released:
                 del surviving[pid]
@@ -139,7 +145,7 @@ def prepare_changes(base, updated, order, previous):
             if owner == name and not q[positions[pid].category]:
                 raise ValueError(f'{name}: removal would exclude a category with retained locks; review category counts')
         schools.append(r)
-    if not schools:
+    if not schools and not allow_empty:
         raise ValueError('No active schools remain; no allocation to generate')
     priority = [(name, stamp, sum(q.values())) for name in effective
                 for stamp, q in batches[name] if sum(q.values())]
