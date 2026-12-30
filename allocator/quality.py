@@ -29,6 +29,8 @@ QUALITY_RULES = {
 
 def preference_points(registration, committee):
     """100, 80, 60, 40, 20, then a floor of 10; unranked = 5."""
+    # Rank the JCC as a group, since the schools rank the paired committee and not the two sides
+    # individually.
     target = (committee.jcc_group or committee.name).casefold()
     names = [name.casefold() for name in registration.rankings[committee.category]]
     if target not in names:
@@ -71,6 +73,8 @@ def metrics(conf, schools, allocation):
     n, m = len(schools), len(conf.committees)
     a, b, d, e = LEGACY_WEIGHTS
     legacy = a*m*sum(prefs) + b*n*m*min(prefs) + d*m*sum(diversity) + e*n*sum(balance)
+    # The old composite score is still useful for reading old reports, but the score we use now
+    # is based on seats and their committee rankings. They are not interchangeable.
     objective = sum(raw.values())
     total = sum(r.total for r in schools)
     ranked = top_three = first_choice = 0
@@ -123,6 +127,8 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
     for name, expected in QUALITY_RULES.items():
         if conf.rules.get(name) != expected:
             raise ValueError(f'Unsupported quality rule: {name} (requires {expected})')
+    # One time limit for the whole calculation. Otherwise a 60 second setting could end up
+    # taking 60 seconds for every school when doing the tie breaks.
     deadline = monotonic() + time_limit
     # Reservations are newly allocated seats, unlike previously released locks.
     # Both impose lower bounds, but only released locks are subtracted from
@@ -151,6 +157,8 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
             model.minimize(objective)
         else:
             model.maximize(objective)
+        # Try starting from the last solution rather than searching for a completely different
+        # one each time. A hint is not a constraint.
         model.clear_hints()
         if hint is not None:
             for key, var in x.items():
@@ -183,6 +191,9 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
     # When no soft requests intervene, combine the first two priorities exactly:
     # even one unit of category deviation outweighs the entire possible range
     # of preference scores. This improves the first incumbent as well.
+    # The +1 matters. The most preference points we can possibly gain is 100 times the number of
+    # seats. So no improvement in rankings can justify even one extra unit of category
+    # deviation.
     category_weight = 100*sum(r.total for r in schools) + 1
     first_objective = sum(deviations) if penalties else category_weight*sum(deviations) - objective
     status, best = run(first_objective, minimize=True)
@@ -200,6 +211,8 @@ def solve_quality(conf, scope='initial', time_limit=60.0, *, schools=None, locke
             return QualityResult(status, {}, diagnostics=safe_diagnose(
                 conf, schools, locked_counts=locked_counts, reserved_counts=reserved_counts))
         return QualityResult(status, {})
+    # A feasible assignment is enough to keep as a draft. It is not necessarily the best
+    # assignment.
     moved = category_moves(conf, schools, best)
     # Zero has a trivial lower bound, even if CP-SAT reports FEASIBLE.
     category_proven = status == 'OPTIMAL' or moved == 0

@@ -73,6 +73,8 @@ def validate_requests(conf, rows):
         ids.add(rid.casefold())
         if row['Status'] not in ('Approved', 'Pending', 'Rejected'):
             raise ValueError(f'{rid}: status must be Approved, Pending or Rejected')
+        # A pending comment can be incomplete. Only an actual approval has to contain all the
+        # fields needed by the solver.
         if row['Status'] != 'Approved':
             continue
         if row['School'] not in confirmed:
@@ -105,12 +107,16 @@ def validate_requests(conf, rows):
     return approved
 
 
+# Same distinction between seats and positions again. A request for two WHO positions can mean
+# four people depending on the committee setup.
 def value(conf, allocation, req):
     return sum(allocation.get((req.school, c.name), 0) *
                (c.delegates_per_position if req.unit == 'People' else 1)
                for c in targets(conf, req))
 
 
+# For a minimum, being above the request is fine. For a maximum, being below it is fine. Exact
+# requests are penalized on either side.
 def violation(actual, req):
     if req.relation == 'Minimum':
         return max(0, req.quantity - actual)
@@ -234,7 +240,9 @@ def main():
         with a.output.open('xb') as stream:
             try: wb.save(stream)
             except Exception:
-                stream.close(); a.output.unlink(); raise
+                stream.close()
+                a.output.unlink()
+                raise
         print('Independent structural, position and hard-request checks: PASS')
         print('Draft report:', a.output)
         return 0

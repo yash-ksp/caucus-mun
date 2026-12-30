@@ -57,6 +57,8 @@ def safe_name(name):
 
 
 @exclusive
+# Back up the saved conference rather than the whole installation. This keeps the allocation
+# history portable without including the Python environment.
 def backup(project):
     project = Path(project)
     if project.is_symlink() or not ID.fullmatch(project.name):
@@ -87,6 +89,8 @@ def backup(project):
     return out.getvalue()
 
 
+# A restored project must not overwrite an existing one. Also treat every path inside the ZIP as
+# untrusted input.
 def restore(root, data):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)

@@ -20,11 +20,15 @@ def project_guard(project):
     held = getattr(_local, 'held', None)
     if held is None:
         held = _local.held = set()
+    # Some operations call other operations that need the same lock. Allow that within this
+    # thread so a nested call does not block itself.
     if path in held:
         yield
         return
     if path.is_symlink():
         raise ValueError('Invalid project lock file.')
+    # Use the operating system lock rather than checking whether a file exists. If the program
+    # crashes, closing the file releases the lock automatically.
     with path.open('a+b') as stream:
         stream.seek(0, os.SEEK_END)
         if stream.tell() == 0:

@@ -10,6 +10,8 @@ from .models import (Conference, Committee, Registration, RegistrationPhase,
                      AllocationRound, Change, CATEGORIES)
 
 
+# Use this only to compare identities. For example an extra space in a school name should not
+# create another school, but the original spelling is still needed in saved assignments.
 def identity_key(value):
     # Compare names conservatively; never rewrite stored identifiers or fingerprints.
     value = unicodedata.normalize("NFKC", value)
@@ -17,6 +19,8 @@ def identity_key(value):
     return " ".join(value.split()).casefold()
 
 
+# Reading a workbook and checking that it makes sense are two different jobs. This function
+# handles the second part, including checks that depend on more than one row.
 def validate(raw):
     errors, warnings = [], []
     parsed = {}
@@ -24,6 +28,18 @@ def validate(raw):
                        ('phases', RegistrationPhase), ('rounds', AllocationRound), ('changes', Change)]:
         parsed[key] = []
         for i, row in enumerate(raw[key], 1):
+            # The registration form and the preference form may arrive weeks apart.
+            # Missing counts are not the same thing as a request for zero seats.
+            if key == 'registrations':
+                fields = ('Crisis requested', 'GA requested', 'Spec/JCC requested')
+                missing = [name for name in fields if row.get(name) is None or
+                           (isinstance(row.get(name), str) and not row[name].strip())]
+                if missing:
+                    school = row.get('School name') or f'registration record {i}'
+                    errors.append(f'{school}: Missing category counts ({", ".join(missing)}). '
+                                  'Complete the preference form in columns E:G. Enter 0 only for an '
+                                  'explicit category exclusion. Do not upload incomplete rows.')
+                    continue
             try:
                 parsed[key].append(model.model_validate(row))
             except ValidationError as exc:

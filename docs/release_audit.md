@@ -23,7 +23,7 @@ python -m pytest -v
 
 ## Known release blocker
 
-A school already present in the frozen workbook with Pending status cannot be changed to Confirmed after the initial lock. This conflicts with the Forms import default. Reproduced through `registration_update`; the explicit expected-failure test keeps it visible. Need a separately audited status-transition history that preserves original registration data and existing locks, rather than permitting arbitrary row edits. Until fixed, do not place unconfirmed late school rows in a locked project's frozen baseline. Keep them in a separate registration collection sheet and import them as new Confirmed rows only after acceptance. Existing frozen Pending rows require a proper migration, not manual snapshot edits.
+A school already present in the frozen workbook with Pending status cannot be changed to Confirmed after the initial lock. Reproduced through `registration_update`; the explicit expected-failure test keeps it visible. Need a separately audited status-transition history that preserves original registration data and existing locks, rather than permitting arbitrary row edits. Until fixed, do not place unconfirmed late school rows in a locked project's frozen baseline. Keep them in a separate registration collection sheet and append them as new Confirmed rows only after acceptance. Existing frozen Pending rows require a proper migration, not manual snapshot edits.
 
 ## Next release gates
 

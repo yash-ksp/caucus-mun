@@ -3,6 +3,8 @@ import streamlit as st
 from .project_backup import projects, backup, restore
 
 
+# Keep backup and restoration in the project section so organizers can use them without finding
+# the hidden saved files themselves.
 def render(root):
     st.subheader('Saved conferences & backups')
     st.caption('Backups include the original workbook, saved drafts, released assignments, revisions and locally saved exports. Keep them private.')

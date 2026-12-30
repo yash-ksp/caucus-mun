@@ -7,6 +7,8 @@ from .distribution import revision_bundle
 from .export_delivery import render_export
 
 
+# Later rounds depend on the saved initial release. They are not a new allocation of the whole
+# conference.
 def render(project, conf, locked):
     st.subheader('Later rounds & registration changes')
     if not locked:
@@ -15,7 +17,8 @@ def render(project, conf, locked):
     try:
         _, chain, draft = rw.state(project, conf)
     except Exception as exc:
-        st.error(str(exc)); return
+        st.error(str(exc))
+        return
     parent = chain[-1]
     key = project.name + '-revision-' + str(parent['revision'])
     names = {r.order:r.name for r in conf.rounds}
@@ -99,7 +102,8 @@ def render(project, conf, locked):
         token=draft['created_at']
         edit_key=key+'-edit-'+token
         request_rows=review_requests(rw.draft_input(conf,draft),draft.get('requests',[]),edit_key,{r.school for r in regs})
-        reservations=[]; pins_ok=True
+        reservations=[]
+        pins_ok=True
         with st.expander('Edit and pin available positions'):
             st.caption('Previously released positions are excluded from this editor. Change a school or tick Pin, then recalculate. Unpin rather than clearing an occupied position.')
             editable=rw.editable_positions(conf,draft)
@@ -109,7 +113,8 @@ def render(project, conf, locked):
                     reservations=rw.make_reservations(conf,draft,edits.to_dict('records'))
                     st.caption(f'{len(reservations)} pinned positions on the next calculation.')
                 except ValueError as exc:
-                    st.error(str(exc)); pins_ok=False
+                    st.error(str(exc))
+                    pins_ok=False
             else:
                 st.caption('No flexible positions remain.')
         mapping=lambda rs:{r['Position ID']:r['School'] for r in rs}
@@ -143,11 +148,13 @@ def render(project, conf, locked):
         confirm=st.checkbox('I have reviewed this revision and want to lock it.',key=key+'-confirm-'+token)
         if st.button('Lock revised assignments',disabled=dirty or not confirm,type='primary',key=key+'-lock-'+token):
             try:
-                rw.approve(project,conf,expected=draft); st.rerun()
+                rw.approve(project,conf,expected=draft)
+                st.rerun()
             except Exception as exc: st.error(str(exc))
         if st.button('Archive draft and start again',key=key+'-archive-'+token):
             try:
-                rw.archive(project,conf,expected=draft); st.rerun()
+                rw.archive(project,conf,expected=draft)
+                st.rerun()
             except Exception as exc: st.error(str(exc))
     with st.expander('Locked revision history'):
         number=st.selectbox('Revision',[r['revision'] for r in chain],index=len(chain)-1,key=key+'-history')

@@ -132,6 +132,8 @@ def draft_input(conf, draft):
         'changes': [Change.model_validate(e) for e in draft['events']]})
 
 
+# The table for a later round should show only positions that can still be moved. Previously
+# released positions are not up for grabs.
 def editable_positions(conf, draft):
     pinned = {r['Position ID'] for r in draft.get('reservations', [])}
     return [dict(r, Pin=r['Position ID'] in pinned) for r in positions(conf, draft)
@@ -141,7 +143,8 @@ def editable_positions(conf, draft):
 def make_reservations(conf, draft, edited):
     from .reservations import reservation_owners
     original = {r['Position ID']: r for r in editable_positions(conf, draft)}
-    seen = set(); records = []
+    seen = set()
+    records = []
     for row in edited:
         pid = row['Position ID']
         if pid not in original or pid in seen:
@@ -161,6 +164,8 @@ def make_reservations(conf, draft, edited):
 
 
 @exclusive
+# Check that we are still editing the same draft. Another tab might have recalculated it since
+# the organizer opened this page.
 def recalculate(project, conf, expected, rows, reservations, time_limit=60):
     """Solve in a temporary fork; only replace the active draft on success.
 

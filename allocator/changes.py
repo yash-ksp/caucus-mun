@@ -40,6 +40,8 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
     names = {r.school.casefold(): r.school for r in current.values()}
     effective = {r.school: dict(r.quotas) for r in current.values()}
     positions = {p.id: p for p in inventory(base)}
+    # Work on a copy. If a withdrawal turns out to be invalid, we should not have changed the
+    # previous set of released positions.
     surviving = dict(previous)
     prior_schools = set(previous.values())
     if not prior_schools.issubset(current):
@@ -52,6 +54,8 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
             raise ValueError(f'Incomplete prior lock for {name}')
     audit = []
     seen = set()
+    # Process confirmed changes in date order. A school could add seats and then cancel those
+    # additions, so the order matters.
     events = sorted((ch for ch in updated.changes if ch.status == 'Confirmed'), key=lambda ch: ch.timestamp)
     for ch in events:
         event_key = (ch.school.casefold(), ch.timestamp)
@@ -98,6 +102,8 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
                 ids = [x.strip() for x in ch.surrendered.replace(',', ';').split(';') if x.strip()]
                 if not ids or len(set(ids)) != len(ids) or not set(ids).issubset(owned):
                     raise ValueError(f'{name}: invalid, repeated or not-owned surrendered position IDs')
+                # Count actual seats from the returned positions. The advisor is returning a
+                # country/character, not a list of individual students.
                 seats = Counter()
                 for pid in ids:
                     seats[positions[pid].category] += positions[pid].seats
@@ -134,6 +140,8 @@ def prepare_changes(base, updated, order, previous, *, active_registrations=None
                     if name in prior_schools:
                         raise ValueError(f'{name}: specify school-selected position IDs for released seats, or reduce only unallocated additions')
                     raise ValueError(f'{name}: removal exceeds unallocated requests; review category counts')
+                # Remove the newest unallocated requests first. There is no need to take back a
+                # released position just because an advisor cancelled a new request.
                 for cat in CATEGORIES:
                     left = qty[cat]
                     for _, counts in reversed(batches[name]):

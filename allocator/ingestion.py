@@ -24,8 +24,12 @@ def read_table(sheet, headers):
     rows = sheet.iter_rows(max_col=width)
     first = next(rows, ())
     actual = tuple(c.value for c in first)
+    # Someone deleting or moving a column in Excel is a fairly easy mistake to make. It is safer
+    # to stop here than to read the wrong values as rankings or comments.
     if actual != tuple(headers):
         raise ValueError(f'{sheet.title}: input column headers must match the template in order. Expected: {", ".join(headers)}. Restore the missing, renamed or moved columns.')
+    # Ignore entirely empty rows, not rows where just the school name is missing. Those should
+    # go through validation and produce an error.
     records = []
     for number, row in enumerate(rows, 2):
         if number > MAX_ROWS:
@@ -74,6 +78,8 @@ def setup_section(cells, headers):
 
 
 def load_conference(path):
+    # Excel workbooks are ZIP files underneath. Check the expanded size before asking openpyxl
+    # to read them.
     try:
         with ZipFile(path) as archive:
             info = archive.infolist()

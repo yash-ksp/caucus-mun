@@ -1,74 +1,61 @@
-# Delegate Assignment Tool
+# CAUCUS
 
-A local, spreadsheet-driven Model United Nations delegate assignment utility. It assigns schools to committees and positions while respecting capacities, registration quantities, preference rankings, school representation limits, double delegations, paired joint crisis committees, approved special requests and existing locked assignments.
+**Committee Allocation Using Constraints and User Specifications**
 
-## Getting started
+An open-source position allocation tool for Model United Nations conferences. CAUCUS assigns committee positions to schools rather than individual students. It was designed around the practical problems of conference administration: category requirements, committee preferences, double delegations, joint crisis committees, special requests and changes after assignments have been released.
 
-1. Install [Python 3.12](https://www.python.org/downloads/). On Windows, enable the Python launcher during installation.
-2. Download and extract the repository into a folder you can keep. Do not move or delete the folder while managing a conference.
-3. Run **Setup Conference Allocator.command** (macOS) or **Setup Conference Allocator.bat** (Windows). If macOS removes execution permissions, open Terminal in the folder and run `chmod +x "Setup Conference Allocator.command" "Launch Conference Allocator.command"`. Use the scripts only from a trusted copy of this project.
-4. Run the corresponding **Launch Conference Allocator** file. Open the local address printed in the terminal in Chrome if the browser does not open automatically. Leave the terminal running while using the application.
+## For conference organizers
 
-Alternative terminal setup (macOS/Linux):
+Download the package for your operating system from the repository's **Releases** section once a release is available. Extract it, open `Instructions.pdf`, and follow Step 1 (Setup) and Step 2 (Launch). Python 3.12 and an internet connection are required for initial setup. The application then runs locally in your browser. No VS Code, paid API, Google account or cloud server is needed.
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt -r requirements-app.txt
-python -m streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
-```
+The included Excel template contains fictional example data. Collect registrations and committee preferences using your existing separate forms, then transfer the relevant information into the workbook. Retain original registration timestamps. Blue cells are editable; grey cells are calculated. The application does not import Google Forms directly in the organizer interface.
 
-Python, internet access for initial package installation, and sufficient local disk space are required. Core assignment operations run locally. No Google Cloud account, LLM, paid API or external server is required.
-
-## Use the application
-
-- Make a copy of `data/sample/Conference_Allocator_Input.xlsm` and replace the synthetic conference name, dates, committees, registrations and changes with your own information. Retain column headers, categories and supported rules. Delete sample rows and ensure any real changes are entered only after the initial allocation. Use Excel or Google Sheets exported as Excel.
-- Select **Assignments → New workbook**, upload the original workbook and review validation messages. An existing project can be opened via **Saved conference**.
-- In **Requests**, approve only requests you understand and can express as a minimum, maximum or exact quantity. Leave uncertain requests pending. The program proposes interpretations, never approves them automatically.
-- Generate a draft, review the results and pin manual changes before recalculating. Save and lock only when ready to distribute. A lock is a local record; no emails are sent.
-- For late registrations and amendments, use **Changes** in the existing project, upload the latest workbook and preserve existing registrations and confirmed changes. Add new schools as rows. Use explicit change records for existing schools. Partial withdrawals after locking require surrendered position IDs.
-- Download the combined assignment ZIP. Send each school or chair only its individual workbook. Keep the administrator workbook private.
-- For Google Forms, select **Import registrations** and import CSV responses. New valid submissions are Confirmed by default in the local interface; uncheck the confirmation option if a registration is not yet accepted. Payment and student identities are not tracked. Use the latest workbook and do not replace the original saved project after locking.
-- Select **Projects & backups** to export a complete private project backup. Restore into a different installation that does not already contain that project.
-
-More details: [workflow guide](docs/user_guide.md), [registration import](docs/forms_import.md), [request lifecycle](docs/request_lifecycle.md), [later-round editing](docs/revision_editing.md), [exports](docs/distribution.md).
+Review proposed special requests, generate and inspect a draft, pin any manual assignments, and lock the reviewed allocation. Export individual school assignment workbooks and committee rosters. Advisors choose which students fill their school's positions. Later additions and withdrawals use the Changes workflow. Keep private backups of your projects.
 
 ## Implementation
 
-Python, OR-Tools CP-SAT, Pydantic, openpyxl and Streamlit. The solver first establishes mandatory feasibility and minimizes category reallocations; approved soft-request deviations are minimized before maximizing the seat-weighted committee-ranking score. Diversity and occupancy are reported, not optimized. Registration priority is a tie-breaker. The tool assigns whole positions to schools; advisors choose the students. It does not track payments. A category mismatch cannot be locked unless its minimum is proven; review even proven deviations before release. The engine independently checks assignments, preserves exact released positions and uses seeded randomization for available characters. Rule-based NLP is the default; sentence embeddings are an optional experimental extension, not required by the local app.
+CAUCUS uses Python, OR-Tools CP-SAT, Pydantic, openpyxl and Streamlit. Mandatory constraints cover exact delegation headcounts, capacity, whole positions, paired committees, approved hard requests and released assignments. The optimizer minimizes category deviations first, then approved soft-request deviations, then maximizes seat-weighted committee ranking satisfaction. Registration priority is a tie-breaker. Diversity and occupancy are descriptive statistics. Rule-based request interpretation is advisory and requires human approval. An optional experimental embedding fallback is not needed for regular use.
 
-## Historical benchmark results (previous composite objective)
+## Synthetic benchmarks
 
-The included synthetic conference has 30 schools, 17 committees and 589 seats. The initial round includes 440 delegates; the full simultaneous experiment includes 552 delegates.
+The following are local macOS results supplied by the maintainer for the final audited optimizer, with a 30-second optimization budget per synthetic conference. These are not results from live conferences. All three allocations passed independent validation and had zero category moves.
 
-| Scope | Category-fit baseline | Multi-objective optimizer | Relative score improvement | Runtime (baseline / optimizer) |
-| --- | ---: | ---: | ---: | ---: |
-| Initial (440 delegates) | 55.1944 | 78.9840 | 43.10% | 0.794 s / 60.009 s |
-| All (552 delegates) | 57.9112 | 78.8758 | 36.20% | 0.834 s / 60.010 s |
+| Delegates | Schools | Solver time | First choice | Top three | Solver status |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 500 | 50 | 4.56 s | 79.60% | 100% | OPTIMAL |
+| 1,000 | 100 | 27.04 s | 82.30% | 100% | OPTIMAL |
+| 2,000 | 200 | 30.02 s | 84.25% | 100% | FEASIBLE |
 
-These historical results predate the current category-first preference objective and must not be used as current performance claims. The previous score combined mean school preference satisfaction (45%), worst-school preference satisfaction (20%), representation across eligible committees (25%) and within-category occupancy balance (10%). These are single-run measurements from December 25, 2026, on macOS with Python 3.12.1 and a 60-second per-method solver budget. All four allocations passed independent validation. The baseline reached OPTIMAL for its own objective; the multi-objective solver returned FEASIBLE, not a proven global optimum. The baseline is another constraint-programming model, not a human allocator. No special requests or release locks were applied in these comparisons. These results do not establish performance on real conferences.
+The category minimum and preference optimum were proven in all three cases; the overall 2,000-delegate solve returned FEASIBLE because not every objective stage was proven. The latest complete local test run before subsequent presentation and packaging changes returned 376 passed and one documented expected failure. Re-run tests for the release commit. These results depend on the input, hardware and time budget. See [evaluation notes](docs/evaluation.md) and [final audit](docs/final_audit.md).
 
-The optional embedding fallback increased constraint-extraction F1 from 0.857 to 0.957 on 15 synthetic development comments (9 to 11 true positives, zero false positives in either method). It did not recover any additional requests on the sample conference workbook. This is exploratory development evidence, not held-out validation. Rule-based extraction remains the default.
+## Development
 
-## Development and evaluation
+From the source repository with Python 3.12:
 
 ```sh
+python -m venv .venv
+# macOS/Linux: source .venv/bin/activate
+# Windows: .venv\Scripts\activate
 python -m pip install -r requirements.txt -r requirements-app.txt -r requirements-dev.txt -r requirements-sheets.txt
 python -m pip install numpy
-python -m pytest -v
-python -m allocator.benchmark data/sample/Conference_Allocator_Input.xlsm --scope initial --seconds 60 --repeats 1 --output outputs/benchmark_initial.csv
+python -m pytest -q
+python -m streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
-The prior audit returned **368 passing tests and one documented expected failure** on macOS. The final audit changes the objective and adds concurrency tests; rerun the suite before release. The repository includes a GitHub Actions workflow for clean-environment Linux tests; real browser interactions and Windows installation still require separate testing. Semantic unit tests use controlled encoders and do not require downloading the model.
+Run the synthetic scale benchmark:
 
-The current benchmark compares category-fit optimization against the category-first preference solver with equal time budgets on synthetic inputs. Results depend on the solver version, hardware and runtime budget. A feasible result is not necessarily a proven optimum. The NLP development benchmark is synthetic and not held-out evidence. See [evaluation notes](docs/evaluation.md).
+```sh
+python -m allocator.audit_scale data/sample/Conference_Allocator_Input.xlsm --delegates 500 1000 2000 --seconds 30 --output-dir outputs/final_audit_scale
+```
+
+The source repository retains legacy optional integration modules for compatibility and testing; these are not part of the recommended organizer workflow.
 
 ## Limitations and privacy
 
-This is a single-administrator local tool, not a hosted multi-user service. Local UI operations use an OS-level project lock and stale-draft checks; use one session per project. Direct CLI operations and external file editors are not coordinated. Do not edit saved JSON or the original stored workbook. The solver supports the supplied rule schema, not arbitrary changes to every rule. Complex conditional special requests need manual interpretation. The program does not automatically send assignments, create Google Forms, or sync Google Sheets. Initial packaging has been exercised on macOS; Windows launchers require independent testing. Backups contain private data and are not encrypted. Previously Pending registrations cannot be promoted to Confirmed after locking; accept registrations before the relevant release or use the documented late-registration workflow. Keep `data/private/`, exports, credentials and actual conference files out of version control.
+CAUCUS is a local, single-administrator application, not a hosted collaboration service. Previously recorded Pending schools cannot be promoted to Confirmed after locking. Some post-release exchanges and changes outside configured dates require separate handling. Complex requests need manual interpretation. Fresh Windows installation and independent organizer usability testing remain unverified. Do not commit real conference records, credentials, backups or assignment exports; backups are not encrypted. The examples are synthetic.
 
-The included example workbook and benchmark cases are synthetic. Do not upload real registrations, assignment outputs or private project backups to the repository.
+## Development credits and license
 
-## License
+Designed by Yash Kashyap, drawing on experience organizing Model United Nations conferences. AI-assisted programming was used in implementation, debugging, documentation and testing.
 
-[MIT](LICENSE). Third-party dependencies retain their respective licenses.
+[MIT License](LICENSE). Third-party dependencies retain their own licenses.

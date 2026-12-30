@@ -5,6 +5,8 @@ import json
 DEFAULT_POSITION_SEED = 2027
 
 
+# Do not always give the first school the first character on the list. A seed means the same
+# inputs can be reproduced without using list order as a ranking of importance.
 def shuffled_position_ids(ids, committee, *, seed=DEFAULT_POSITION_SEED):
     """Order IDs by seeded hash, independent of their original listing order.
 

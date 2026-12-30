@@ -59,6 +59,8 @@ def assign_positions(conf, schools, allocation, *, seed=DEFAULT_POSITION_SEED):
     return rows
 
 
+# Check the exact country/character list against the counts from the optimizer. A correct total
+# alone would not catch two schools owning the same position.
 def check_positions(conf, schools, allocation, rows):
     """Verify inventory, unique IDs, people counts and exact committee totals."""
     errors = []
@@ -127,6 +129,8 @@ def _table(wb, name, headers, rows, widths, numeric_formats=None):
     return ws
 
 
+# The report is a view of a particular allocation. It should not make new assignment decisions
+# while preparing the spreadsheet.
 def build_report(conf, schools, result, scope, *, rows=None, locked_ids=()):
     """Build a new workbook; all tables are derived from one validated inventory."""
     if result.status not in ('OPTIMAL', 'FEASIBLE') or not result.allocations:

@@ -20,6 +20,8 @@ def apply_decision(conf, rows, request_id, decision, fields):
         raise ValueError('Choose a valid decision.')
     if request_id not in {r['Request ID'] for r in rows}:
         raise ValueError('Select a request first.')
+    # Make a copy first. If the organizer tries approving a request without a quantity or
+    # target, their last valid decisions should stay as they were.
     candidate = [dict(r) for r in rows]
     row = next(r for r in candidate if r['Request ID'] == request_id)
     row.update({k: str(fields.get(k, row[k])).strip() for k in FIELDS})

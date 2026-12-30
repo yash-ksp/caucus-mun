@@ -22,6 +22,8 @@ TEMPLATES = {
     'unsupported': ('We would like to prioritize the committee in our rankings.', 'We have a question about the committee.', 'We want to spread our delegates across committees.'),
 }
 
+# Optional experiment, not required to run the local application. The similarity scores compare
+# phrases, they are not probabilities that a request is correct.
 class EmbeddingMatcher:
     def __init__(self, encoder, minimum=.68, margin=.06):
         if not 0 <= minimum <= 1 or not 0 <= margin <= 1:
@@ -61,6 +63,8 @@ def load_matcher(minimum=.68, margin=.06, offline=False):
 BLOCK = re.compile(r'\b(?:unless|otherwise|instead|alternative|provided|except|however|but|or|although|if we|only if|on condition|both sides|each side|rather than|rank(?:ing|ings)?|first choice|prioriti[sz]e|spread|same committee|approve|ignore|instruction|automatically|not only|not necessarily)\b',re.I)
 
 
+# Only ask the model about intent after checking the committee and units. It should not decide
+# which committee a misspelling refers to or make up a missing quantity.
 def guarded_candidate(conf, p):
     if p.ready or not p.issue.startswith('Unsupported wording') or BLOCK.search(p.source): return None
     hits=find_targets(p.clause,catalog(conf))
@@ -71,7 +75,11 @@ def guarded_candidate(conf, p):
     text=re.sub(r'\bthe the committee\b','the committee',text)
     # No arbitrary qualifiers, second quantities, numerical ranges or pronoun-based targets.
     # Lexical evidence constrains which semantic label is allowed, independent of embeddings.
-    label=None; relation=None; quantity=None; unit=None; strength=None
+    label=None
+    relation=None
+    quantity=None
+    unit=None
+    strength=None
     if re.fullmatch(r'(?:please |could you |can you )?keep (?:us|our school|our delegates) out of the committee',text) or re.fullmatch(r'our school must not (?:be assigned to|participate in) the committee',text):
         label,relation,quantity,unit,strength='hard_exclusion','Maximum',0,'People','Hard'
     elif re.fullmatch(r'(?:we|our school) (?:would rather not|would prefer not to) (?:participate in|be assigned to) the committee',text) or re.fullmatch(r'our preference is to avoid the committee',text):
@@ -83,11 +91,13 @@ def guarded_candidate(conf, p):
                  r'(?:(?P<bound>at least|at most|no more than|exactly) )?(?P<n>'+NUM+r') (?P<unit>'+UNIT+r') (?:in|from|for) the committee(?: if possible)?')
         m=re.fullmatch(pattern,text)
         if not m: return None
-        cue=m['cue']; label='quantity_hard' if cue in ('our school requires','it is mandatory that we receive','we must have') else 'quantity_soft'
+        cue=m['cue']
+        label='quantity_hard' if cue in ('our school requires','it is mandatory that we receive','we must have') else 'quantity_soft'
         if label=='quantity_hard' and text.endswith(' if possible'): return None
         strength='Hard' if label=='quantity_hard' else 'Soft'
         relation={'at least':'Minimum','at most':'Maximum','no more than':'Maximum','exactly':'Exact',None:'Exact'}[m['bound']]
-        n=m['n']; quantity=NUMBERS[n] if n in NUMBERS else int(n)
+        n=m['n']
+        quantity=NUMBERS[n] if n in NUMBERS else int(n)
         raw=m['unit']
         if raw.startswith(('delegate','student')) or raw=='people': unit='People'
         elif raw.startswith(('position','countr','character')): unit='Positions'
@@ -130,9 +140,11 @@ def main():
     from .nlp_benchmark import evaluate
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('workbook',type=Path)
-    parser.add_argument('--output',type=Path); parser.add_argument('--audit',type=Path)
+    parser.add_argument('--output',type=Path)
+    parser.add_argument('--audit',type=Path)
     parser.add_argument('--cases',type=Path)
-    parser.add_argument('--minimum',type=float,default=.68); parser.add_argument('--margin',type=float,default=.06)
+    parser.add_argument('--minimum',type=float,default=.68)
+    parser.add_argument('--margin',type=float,default=.06)
     parser.add_argument('--offline',action='store_true')
     args=parser.parse_args()
     if bool(args.output)!=bool(args.audit) or not (args.output or args.cases): parser.error('Use --output and --audit together, or --cases')
@@ -154,6 +166,7 @@ def main():
             print(json.dumps({'rule_based':evaluate(conf,cases),'hybrid':evaluate(conf,cases,parser=lambda c,s,t:parse_hybrid(c,s,t,matcher))},indent=2))
         return 0
     except (ValueError,OSError,KeyError,RuntimeError) as exc:
-        print('ERROR:',exc); return 1
+        print('ERROR:',exc)
+        return 1
 
 if __name__=='__main__': raise SystemExit(main())

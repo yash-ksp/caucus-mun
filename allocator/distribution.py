@@ -30,7 +30,8 @@ def _filename(name, used):
 
 
 def _xlsx(conference, recipient, scope, locked, headers, rows, widths, totals, title):
-    wb = Workbook(); wb.remove(wb.active)
+    wb = Workbook()
+    wb.remove(wb.active)
     wb.properties.title = f'{recipient} — {title}'
     _table(wb, 'Summary', ['Item', 'Value'], [
         ['Conference', conference], ['Recipient', recipient], ['Allocation', scope],
@@ -38,10 +39,15 @@ def _xlsx(conference, recipient, scope, locked, headers, rows, widths, totals, t
         *totals], [30, 56])
     _table(wb, title, headers, rows, widths)
     wb.active = 1
-    stream = BytesIO(); wb.save(stream); wb.close()
+    stream = BytesIO()
+    wb.save(stream)
+    wb.close()
     return stream.getvalue()
 
 
+# One ZIP for the organizer, but separate files for the recipients. A school only needs its own
+# positions, whereas the chair needs the whole inventory for their committee, including the ones
+# that are still free.
 def build_bundle(conf, owners, master, *, scope, locked):
     """Require master report and exact owner mapping from the same saved state."""
     inventory = lc.inventory(conf)
@@ -52,9 +58,12 @@ def build_bundle(conf, owners, master, *, scope, locked):
     wb = load_workbook(BytesIO(master), read_only=True, data_only=True)
     try:
         it = wb['By Committee'].values
-        headers = list(next(it)); seen = set(); actual = {}
+        headers = list(next(it))
+        seen = set()
+        actual = {}
         for raw in it:
-            row = dict(zip(headers, raw)); pid = row['Position ID']
+            row = dict(zip(headers, raw))
+            pid = row['Position ID']
             p = positions.get(pid)
             if p is None or pid in seen or (row['Committee'],row['Character / country'],row['People capacity']) != (p.committee,p.name,p.seats):
                 raise ValueError('Master report does not match saved inventory.')
@@ -69,7 +78,8 @@ def build_bundle(conf, owners, master, *, scope, locked):
             raise ValueError('Master report does not match saved assignments.')
     finally:
         wb.close()
-    schools = defaultdict(list); committees = defaultdict(list)
+    schools = defaultdict(list)
+    committees = defaultdict(list)
     for p in inventory:
         committees[p.committee].append(p)
         if p.id in owners:
@@ -116,9 +126,11 @@ def revision_bundle(project, conf, number, master=None, *, expected=None):
     if number < 0:
         raise ValueError('Select an existing revision.')
     if number < len(chain):
-        data = chain[number]; locked = True
+        data = chain[number]
+        locked = True
     elif draft is not None and draft['revision'] == number:
-        data = draft; locked = False
+        data = draft
+        locked = False
     else:
         raise ValueError('Select an existing revision.')
     master = rw.report_bytes(project, conf, number) if master is None else master

@@ -22,6 +22,8 @@ from io import BytesIO
 from dataclasses import replace
 
 
+# Construct a feasible example first and then test the optimizer on it. This helps distinguish a
+# genuinely impossible conference from one where the solver has not found a solution yet.
 def synthetic(base, delegates, seed=2027):
     if delegates < 10 or delegates % 10:
         raise ValueError('Stress workload uses 10 people per school; choose a multiple of 10')
@@ -32,18 +34,27 @@ def synthetic(base, delegates, seed=2027):
     defs += [('GA '+str(i),'GA',2,None) for i in range(1,5)]
     defs += [('Specialized '+str(i),'Spec/JCC',1,None) for i in range(1,5)]
     defs += [('Joint '+str(i)+': '+side,'Spec/JCC',1,'Joint '+str(i)) for i in range(1,3) for side in ('A','B')]
-    names = [d[0] for d in defs]; lookup={d[0]:d for d in defs}
-    regs=[]; witness={}; used=Counter()
+    names = [d[0] for d in defs]
+    lookup={d[0]:d for d in defs}
+    regs=[]
+    witness={}
+    used=Counter()
     comments=['No GA 1 unless GA 2 fills up.', 'pls 2 seats in GA 2', 'Our preference is for one country in GA 3.', 'No Crisis 2. Actually, we can take it.', None]
     first = min(base.phases,key=lambda p:p.start).start
     stamp = datetime.combine(first,datetime.min.time()) + timedelta(hours=10)
     for i in range(delegates//10):
         school=f'Audit School {i+1:03d}'
-        a=rng.sample(names[:4],2); b=rng.sample(names[4:8],2); c=rng.sample(names[8:12],2)
-        j=rng.randint(1,2); selected=a+b+c+[f'Joint {j}: A',f'Joint {j}: B']
+        a=rng.sample(names[:4],2)
+        b=rng.sample(names[4:8],2)
+        c=rng.sample(names[8:12],2)
+        j=rng.randint(1,2)
+        selected=a+b+c+[f'Joint {j}: A',f'Joint {j}: B']
         for committee in selected:
-            witness[school,committee]=1; used[committee]+=1
-        crisis_rank=names[:4]; ga_rank=names[4:8]; spec_rank=names[8:12]+['Joint 1','Joint 2']
+            witness[school,committee]=1
+            used[committee]+=1
+        crisis_rank=names[:4]
+        ga_rank=names[4:8]
+        spec_rank=names[8:12]+['Joint 1','Joint 2']
         for ranking in (crisis_rank,ga_rank,spec_rank):rng.shuffle(ranking)
         regs.append(Registration.model_validate({'School name':school,'Registration timestamp':stamp+timedelta(seconds=i), 'Status':'Confirmed','Total delegates':10,'Crisis requested':2,'GA requested':4,'Spec/JCC requested':4,'Crisis rankings (best first)':', '.join(crisis_rank),'GA rankings (best first)':', '.join(ga_rank),'Spec/JCC rankings (best first)':', '.join(spec_rank),'Comments / concerns':comments[i%len(comments)]}))
     committees=[]
@@ -66,13 +77,15 @@ def workbook(template, conf, destination):
         for row in setup.iter_rows(max_col=2):
             if row[0].value=='Conference name': row[1].value=conf.name
         for sheet,items,model in [('Committees',conf.committees,Committee),('Registrations',conf.registrations,Registration)]:
-            ws=book[sheet]; headers=[f.alias for f in model.model_fields.values()]
+            ws=book[sheet]
+            headers=[f.alias for f in model.model_fields.values()]
             for row in ws.iter_rows(min_row=2,max_col=len(headers)):
                 for cell in row: cell.value=None
             for i,item in enumerate(items,2):
                 fields=item.model_dump(by_alias=True)
                 for j,header in enumerate(headers,1):
-                    cell=ws.cell(i,j,fields[header]); cell.value=fields[header]
+                    cell=ws.cell(i,j,fields[header])
+                    cell.value=fields[header]
                     if isinstance(cell.value,str): cell.data_type='s'
         ws=book['Changes']
         for row in ws.iter_rows(min_row=2,max_col=9):
@@ -92,7 +105,9 @@ def package(conf, witness):
     result=QualityResult('FEASIBLE',witness,category_moves(conf,schools,witness),True,False,0,len(schools))
     rows=[replace(p,school=owners.get(p.id)) for p in inventory(conf)]
     wb=build_report(conf,schools,result,'Synthetic stress witness',rows=rows)
-    out=BytesIO(); wb.save(out); wb.close()
+    out=BytesIO()
+    wb.save(out)
+    wb.close()
     return owners,build_bundle(conf,owners,out.getvalue(),scope='Synthetic audit',locked=False)
 
 
@@ -113,12 +128,17 @@ def main():
     for n in args.delegates:
         conf,witness=synthetic(base,n,args.seed)
         file=workbook(args.template,conf,args.output_dir/f'stress_{n}.xlsx')
-        t=perf_counter(); owners,bundle=package(conf,witness); export_s=perf_counter()-t
+        t=perf_counter()
+        owners,bundle=package(conf,witness)
+        export_s=perf_counter()-t
         (args.output_dir/f'witness_{n}.zip').write_bytes(bundle)
         row={'people':n,'schools':len(conf.registrations),'committees':len(conf.committees),'positions':len(inventory(conf)),'known_feasible':True,'witness_export_seconds':round(export_s,3),'export_bytes':len(bundle),'optimizer_status':'NOT RUN'}
         if not args.witness_only:
-            t=perf_counter(); result=solve_quality(conf,'all',args.seconds); row['solver_seconds']=round(perf_counter()-t,3)
-            row['optimizer_status']=result.status; row['valid']=bool(result.allocations) and not check_solution(conf,conf.registrations,result.allocations)
+            t=perf_counter()
+            result=solve_quality(conf,'all',args.seconds)
+            row['solver_seconds']=round(perf_counter()-t,3)
+            row['optimizer_status']=result.status
+            row['valid']=bool(result.allocations) and not check_solution(conf,conf.registrations,result.allocations)
             if result.allocations:
                 assert row['valid'], 'Invalid solver result'
                 row['category_moves']=category_moves(conf,conf.registrations,result.allocations)
@@ -130,7 +150,8 @@ def main():
             # be reported INFEASIBLE or MODEL_INVALID.
             if result.status in ('INFEASIBLE','MODEL_INVALID'):
                 row['release_blocker']='Solver contradicted a known feasible witness'
-        results.append(row); print(json.dumps(row),flush=True)
+        results.append(row)
+        print(json.dumps(row),flush=True)
         (args.output_dir/'results.json').write_text(json.dumps(results,indent=2)+'\n')
     return int(any('release_blocker' in r for r in results))
 

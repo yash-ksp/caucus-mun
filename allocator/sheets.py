@@ -132,6 +132,8 @@ def metadata(book):
     return book.fetch_sheet_metadata(params={'fields': 'properties(timeZone),sheets(properties(sheetId,title))'})
 
 
+# Optional live Sheets connection. The normal local application can run without Google
+# credentials.
 def read_live(book, *, review_title=None):
     meta = metadata(book)
     names = {s['properties']['title'] for s in meta['sheets']}
@@ -199,7 +201,8 @@ def new_tabs(book, tables, *, review_title=None):
     for title, rows in tables:
         if not rows or not rows[0]:
             raise ValueError('Output table requires headers')
-        width = len(rows[0]); height = max(2, len(rows))
+        width = len(rows[0])
+        height = max(2, len(rows))
         if any(len(row) != width for row in rows):
             raise ValueError('Nonrectangular output table')
         sid = next(n for n in range(1, len(used_ids)+2) if n not in used_ids)
@@ -268,6 +271,8 @@ def draft_tables(conf, schools, result, rows, prefix):
     return output
 
 
+# Read the input again before publishing because someone might have edited the shared
+# spreadsheet while the solver was running.
 def publish_draft(book, review_title, prefix, time_limit=60):
     names = {s['properties']['title'].casefold() for s in metadata(book)['sheets']}
     for suffix in ('Overview','Assignments','Schools','Requests'):

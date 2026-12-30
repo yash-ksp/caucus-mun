@@ -152,6 +152,8 @@ def check_root(base, data):
     verify_requests(base, base, schools, data, result)
 
 
+# The uploaded workbook includes old amendments as well as new ones. Only apply changes that
+# have not already been recorded, and do not silently accept an edited history.
 def new_events(parent, updated):
     old = [Change.model_validate(e) for e in parent['events']]
     confirmed = [e for e in updated.changes if e.status == 'Confirmed']
@@ -183,6 +185,8 @@ def registered_baseline(base, state):
     return base.model_copy(update={'registrations': base.registrations + additions})
 
 
+# New schools can appear after round one. The existing registrations, however, are the basis of
+# the released assignments and cannot simply be replaced.
 def registration_update(base, parent, updated, order=None):
     """Only append new confirmed registrations; never edit or erase known schools."""
     known = registered_baseline(base, parent)
@@ -239,6 +243,8 @@ def prepare_revision(base, parent, updated, order, *, review_changed=False):
     return conf, schools, surviving, audit, batches, dump_models(old + fresh)
 
 
+# Validate the draft against its actual parent, not just against the list of positions by
+# itself.
 def verify_draft(base, parent, data):
     validate_header(base, data, parent['revision']+1, 'draft')
     if data['parent'] != digest(parent):
@@ -259,6 +265,8 @@ def verify_draft(base, parent, data):
     return conf, schools, rows, result
 
 
+# Read the released history in sequence. A later revision is only meaningful if the earlier ones
+# are still there.
 def load_chain(base, directory):
     """Replay each committed revision and reject missing or inconsistent links."""
     directory = Path(directory)
@@ -361,7 +369,8 @@ def export_revision(base, directory, number, output):
             if row[0].value == 'Registration priority stages proven':
                 row[0].value = 'Registration batch priority stages proven'
     else:
-        wb = Workbook(); wb.remove(wb.active)
+        wb = Workbook()
+        wb.remove(wb.active)
         _table(wb, 'Draft Overview', ['Metric','Value'], [['Status','SIMULATION ONLY — all schools withdrawn'],
                ['Assigned people',0], ['Available people capacity',sum(p.seats for p in rows)],
                ['Quality metrics','Not applicable']], [36,75])
@@ -388,7 +397,9 @@ def export_revision(base, directory, number, output):
     with output.open('xb') as f:
         try: wb.save(f)
         except Exception:
-            f.close(); output.unlink(); raise
+            f.close()
+            output.unlink()
+            raise
     return output
 
 
@@ -472,15 +483,18 @@ def main():
             print_state(parent,base)
             candidate=path_for(a.state_dir,parent['revision']+1,'draft')
             if candidate.exists():
-                data=read_json(candidate); verify_draft(base,parent,data)
-                print('Uncommitted draft:'); print_state(data,base)
+                data=read_json(candidate)
+                verify_draft(base,parent,data)
+                print('Uncommitted draft:')
+                print_state(data,base)
         else:
             if a.revision is None or a.output is None:
                 raise ValueError('Provide --revision and --output for report')
             print('Report:',export_revision(base,a.state_dir,a.revision,a.output))
         return 0
     except (OSError,ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
-        print('ERROR:',exc); return 1
+        print('ERROR:',exc)
+        return 1
 
 
 if __name__ == '__main__':

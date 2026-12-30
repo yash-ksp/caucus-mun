@@ -56,6 +56,8 @@ def jcc_groups(conf):
 
 def check_solution(conf, schools, allocations):
     """Independent arithmetic checks; returns a list of violations."""
+    # This check is separate from the model on purpose. I want to be able to check the saved
+    # result by counting positions, without having to run the optimizer a second time.
     errors = []
     valid_keys = {(r.school, c.name) for r in schools for c in conf.committees}
     for key, count in allocations.items():
@@ -109,10 +111,14 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
     model = cp_model.CpModel()
     x = {}
     deviations = []
+    # x[school, committee] is a count of positions, not a count of students. For WHO with two
+    # people per position, x = 3 means six seats belonging to that school.
     for i, r in enumerate(schools):
         for j, c in enumerate(conf.committees):
             upper = min(c.positions, c.max_positions_per_school,
                         r.total // c.delegates_per_position)
+            # Zero is different from just ranking a committee last. It means this entire
+            # category is off limits for this school.
             if r.quotas[c.category] == 0:
                 upper = 0
             x[r.school, c.name] = model.new_int_var(0, upper, f'x_{i}_{j}')
@@ -125,6 +131,8 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
                 model.add_assumption(flag)
                 demand_assumptions[flag.index] = r.school
         else:
+            # We still need the full headcount even if we cannot get the exact requested
+            # breakdown. The deviation variables below measure how far off that breakdown is.
             model.add(total == r.total)
             for cat in CATEGORIES:
                 assigned = sum(c.delegates_per_position * x[r.school, c.name]
@@ -135,6 +143,8 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
         for k, (group, sides) in enumerate(jcc_groups(conf).items()):
             if len(sides) != 2:
                 raise ValueError(f'Invalid JCC: {group}')
+            # A school can be on neither side or both sides of a JCC. It does not have to have
+            # the same number on each side.
             used = model.new_bool_var(f'jcc_{i}_{k}')
             for c in sides:
                 var = x[r.school, c.name]
@@ -142,6 +152,8 @@ def build_model(conf: Conference, scope='initial', *, schools=None, locked_count
                 model.add(var == 0).only_enforce_if(used.Not())
     for c in conf.committees:
         model.add(sum(x[r.school, c.name] for r in schools) <= c.positions)
+    # Already released positions take up capacity too. The lower bound is necessary because
+    # these seats are part of the total, not additional seats on top of it.
     for key, count in (locked_counts or {}).items():
         if key not in x or type(count) is not int or count < 0:
             raise ValueError(f'Invalid locked count: {key}: {count}')

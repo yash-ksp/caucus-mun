@@ -13,6 +13,8 @@ NUM = r'(?:\d{1,6}|'+ '|'.join(NUMBERS) + r')'
 UNIT = r'(?:delegates?|people|students?|positions?|spots?|seats?|countr(?:y|ies)|characters?)'
 
 @dataclass(frozen=True)
+# A proposal is just an interpretation of the comment. It is not permission to make the actual
+# change.
 class Proposal:
     school: str
     source: str
@@ -36,6 +38,8 @@ class Proposal:
                     self.relation,'' if self.quantity is None else str(self.quantity),self.unit,self.strength,'Pending',reason]))
 
 
+# Build the list from this conference. A committee name from a different year is not necessarily
+# a valid choice.
 def catalog(conf):
     entries = [(c.name,'Committee',[c]) for c in conf.committees]
     groups = sorted({c.jcc_group for c in conf.committees if c.jcc_group})
@@ -71,6 +75,8 @@ def find_targets(text, entries):
     return sorted(hits)
 
 
+# This is intentionally not trying to understand all English. The aim is to help with common
+# requests and leave the more complicated ones for the organizer to read.
 def parse_comment(conf, school, source):
     """One proposal per sentence; incomplete/unsupported clauses remain auditable.
 
@@ -88,15 +94,19 @@ def parse_comment(conf, school, source):
         hits=find_targets(clause,entries)
         def unresolved(issue, **kw):
             if len(hits)==1:
-                kw.setdefault('target',hits[0][2]); kw.setdefault('target_type',hits[0][3])
+                kw.setdefault('target',hits[0][2])
+                kw.setdefault('target_type',hits[0][3])
             return Proposal(school,source,clause,issue=issue,**kw)
         # A sentence introducing an alternative or cross-clause qualification must be reviewed as a whole.
         if re.search(r'\b(?:otherwise|instead|alternative|provided|unless|only if|on condition|on each side|both sides|if needed|if we|but|however|rather than|except|or)\b',clause,re.I):
-            proposals.append(unresolved('Conditional, alternative or qualified request; review the complete comment.')); continue
+            proposals.append(unresolved('Conditional, alternative or qualified request; review the complete comment.'))
+            continue
         if re.search(r'\b(?:prioriti[sz]e|first choice|rank(?:ing|ings)?|spread|same committee|beginner.friendly|advanced committees)\b',clause,re.I) and not re.search(r'\bexclude\b',clause,re.I):
-            proposals.append(unresolved('Ranking, distribution or other unsupported intent.')); continue
+            proposals.append(unresolved('Ranking, distribution or other unsupported intent.'))
+            continue
         if len(hits)!=1:
-            proposals.append(unresolved('No exact configured committee/JCC name found.' if not hits else 'Multiple targets; split or clarify the request.')); continue
+            proposals.append(unresolved('No exact configured committee/JCC name found.' if not hits else 'Multiple targets; split or clarify the request.'))
+            continue
         start,end,target,kind,committees=hits[0]
         text=(clause[:start]+' @ '+clause[end:]).casefold()
         text=text.replace('’',"'")
@@ -109,29 +119,36 @@ def parse_comment(conf, school, source):
         hard = [r'(?:do not|don\'t) assign (?:us|our delegates|our school)(?: to)? @',r'(?:exclude|no) @(?: even though we included it in the ranking)?',r'we cannot participate in @(?: under any circumstances)?',r"(?:do not|don't) (?:put|place) (?:us|our delegates|our school) in @"]
         soft = [r'avoid @(?: if possible|; our students have limited crisis experience)?',r'we would prefer no @(?: assignments)?',r'no @,? if possible']
         if any(re.fullmatch(p,text) for p in hard+soft):
-            proposals.append(Proposal(school,source,clause,kind,target,'Maximum',0,'People','Hard' if any(re.fullmatch(p,text) for p in hard) else 'Soft')); continue
+            proposals.append(Proposal(school,source,clause,kind,target,'Maximum',0,'People','Hard' if any(re.fullmatch(p,text) for p in hard) else 'Soft'))
+            continue
         # 'Prefer X' is a request for at least one position, not a ranking rewrite.
         if re.fullmatch(r'we (?:would )?prefer @',text):
-            proposals.append(Proposal(school,source,clause,kind,target,'Minimum',1,'Positions','Soft')); continue
+            proposals.append(Proposal(school,source,clause,kind,target,'Minimum',1,'Positions','Soft'))
+            continue
         # Narrow anchored quantity grammar; unrecognized qualifiers are never discarded.
         prefix=r'(?:(?:ideally,?\s*)?(?:we (?:would like|would prefer|want|need|require)|can we have|could we have|give us|assign us)\s+)?'
         pat=prefix+r'(?P<rel>at least|at most|no more than|exactly)?\s*(?P<n>'+NUM+r')\s+(?P<unit>'+UNIT+r')\s+(?:in|for|from)\s+@(?P<tail> if possible| to work together as a double delegation|, with both seats assigned to our school)?'
         m=re.fullmatch(pat,text)
         if not m:
-            proposals.append(unresolved('Unsupported wording or additional qualifiers; manual interpretation required.')); continue
-        n=m['n']; q=NUMBERS[n] if n in NUMBERS else int(n)
-        raw=m['unit']; relation={'at least':'Minimum','at most':'Maximum','no more than':'Maximum','exactly':'Exact',None:'Exact'}[m['rel']]
+            proposals.append(unresolved('Unsupported wording or additional qualifiers; manual interpretation required.'))
+            continue
+        n=m['n']
+        q=NUMBERS[n] if n in NUMBERS else int(n)
+        raw=m['unit']
+        relation={'at least':'Minimum','at most':'Maximum','no more than':'Maximum','exactly':'Exact',None:'Exact'}[m['rel']]
         strength='Hard' if re.match(r'^we (?:need|require)\b',text) and m['tail']!=' if possible' else 'Soft'
         if m['rel']=='no more than' and not m['tail']: strength='Hard'
         if raw.startswith(('delegate','student')) or raw=='people': unit='People'
         elif raw.startswith(('position','countr','character')): unit='Positions'
         elif all(c.delegates_per_position==1 for c in committees): unit='Positions'
         else:
-            proposals.append(unresolved('Ambiguous spots/seats in a double-delegation target: people or positions?',relation=relation,quantity=q,strength=strength)); continue
+            proposals.append(unresolved('Ambiguous spots/seats in a double-delegation target: people or positions?',relation=relation,quantity=q,strength=strength))
+            continue
         if m['tail'] and m['tail']!=' if possible':
             # These two supported qualifiers explicitly require a whole double position.
             if len(committees)!=1 or committees[0].delegates_per_position!=2 or (unit,q) not in [('People',2),('Positions',1)]:
-                proposals.append(unresolved('Togetherness qualifier requires clarification.',relation=relation,quantity=q,unit=unit,strength=strength)); continue
+                proposals.append(unresolved('Togetherness qualifier requires clarification.',relation=relation,quantity=q,unit=unit,strength=strength))
+                continue
         proposals.append(Proposal(school,source,clause,kind,target,relation,q,unit,strength))
     # A later sentence can qualify, reverse or contradict an earlier request.
     # Keep independently worded requests, but abstain on dependent/corrective
@@ -145,6 +162,8 @@ def parse_comment(conf, school, source):
         for p in proposals))
     repeated = {p.target.casefold() for p in proposals if p.target and any(
         q.target.casefold()==p.target.casefold() and q.clause!=p.clause for q in proposals)}
+    # If a later sentence changes the meaning of an earlier one, a confident-looking exclusion
+    # would be misleading. Keep the source text and clear the suggested constraint.
     def caution(p):
         if dependent or p.target.casefold() in repeated:
             return replace(p, relation='', quantity=None, unit='', strength='',
@@ -167,7 +186,9 @@ def write_outputs(proposals, csv_path, audit_path, evidence=None):
     try:
         with csv_path.open('x',encoding='utf-8',newline='') as stream:
             created.append(csv_path)
-            writer=csv.DictWriter(stream,fieldnames=HEADERS); writer.writeheader(); writer.writerows(p.row() for p in proposals)
+            writer=csv.DictWriter(stream,fieldnames=HEADERS)
+            writer.writeheader()
+            writer.writerows(p.row() for p in proposals)
         with audit_path.open('x',encoding='utf-8') as stream:
             created.append(audit_path)
             json.dump([asdict(p)|{'ready_for_review':p.ready,'request_id':p.row()['Request ID'],'status':'Pending'}|({'extraction_evidence': evidence.get(p.row()['Request ID'], {})} if evidence is not None else {}) for p in proposals],stream,indent=2,ensure_ascii=False)
@@ -198,6 +219,7 @@ def main():
         print('Review CSV:',args.output,'| Audit JSON:',args.audit)
         return 0
     except (ValueError,OSError,KeyError) as exc:
-        print('ERROR:',exc); return 1
+        print('ERROR:',exc)
+        return 1
 
 if __name__=='__main__': raise SystemExit(main())

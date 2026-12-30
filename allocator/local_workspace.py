@@ -32,6 +32,8 @@ def import_workbook(root, filename, content):
         raise ValueError('Select a nonempty Excel .xlsx or .xlsm workbook')
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    # The file name can change when someone downloads it again. Use the contents to identify the
+    # original workbook.
     project = root / sha256(content).hexdigest()
     if project.exists():
         return project, *load_project(project)
@@ -129,15 +131,19 @@ def position_rows(conf, draft):
              'Pin': p.id in reserved} for p in lc.inventory(conf)]
 
 
+# Translate what the organizer changed in the table into pins that the engine understands.
+# Editing a row is not the same as releasing that position.
 def make_reservations(conf, draft, edited):
     original = {r['Position ID']: r for r in position_rows(conf, draft)}
-    seen = set(); reservations = []
+    seen = set()
+    reservations = []
     for row in edited:
         pid = row['Position ID']
         if pid not in original or pid in seen:
             raise ValueError('Duplicate or unknown position in editor')
         seen.add(pid)
-        old = original[pid]['Assigned school']; new = row['Assigned school'] or ''
+        old = original[pid]['Assigned school']
+        new = row['Assigned school'] or ''
         if not isinstance(new, str):
             raise ValueError('Invalid school in assignment editor')
         if not new and (old or row['Pin']):
@@ -151,6 +157,8 @@ def make_reservations(conf, draft, edited):
 
 
 @exclusive
+# Each successful run is a new draft, so trying something out does not destroy the earlier
+# version.
 def generate(project, conf, rows, *, previous=None, reservations=None, time_limit=60):
     if locked_attempt(project, conf):
         raise ValueError('Initial assignments already locked; cannot regenerate them')

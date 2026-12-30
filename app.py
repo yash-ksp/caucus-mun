@@ -5,7 +5,6 @@ import pandas as pd
 import streamlit as st
 
 from allocator import lifecycle as lc
-from allocator.forms_ui import render as render_forms
 from allocator.project_ui import render as render_projects
 from allocator.project_backup import projects
 from allocator import local_workspace as ws
@@ -15,8 +14,10 @@ from allocator.revision_ui import render as render_revisions
 from allocator.special_requests import validate_requests
 from allocator.request_review_ui import FIELDS, apply_decision, readiness, readable_error
 
+# Save the conference on the organizer’s own computer. This directory is private and should not
+# be committed to the public repository.
 ROOT = Path(__file__).resolve().parent / 'data' / 'private' / 'local_projects'
-st.set_page_config(page_title='Delegate Assignment Tool', layout='wide', initial_sidebar_state='expanded')
+st.set_page_config(page_title='CAUCUS', layout='wide', initial_sidebar_state='expanded')
 
 # Native widgets retain the original validation and saved-draft workflow.
 # CSS is local; only static markup and numeric summary values are rendered as HTML.
@@ -25,8 +26,8 @@ if stylesheet.is_file():
     st.markdown('<style>' + stylesheet.read_text(encoding='utf-8') + '</style>', unsafe_allow_html=True)
 
 with st.sidebar:
-    st.markdown('**Delegate Assignment Tool**')
-    mode = st.radio('Workspace', ['Assignments', 'Import registrations', 'Projects & backups'], key='workspace-mode')
+    st.markdown('**CAUCUS**')
+    mode = st.radio('Workspace', ['Assignments', 'Projects & backups'], key='workspace-mode')
     uploaded = None
     selected = None
     if mode == 'Assignments':
@@ -36,14 +37,10 @@ with st.sidebar:
             selected = st.selectbox('Saved conference', [p for p,_,_ in saved_projects], format_func=lambda p: next(f'{n} · {p.name[:8]}' for q,n,_ in saved_projects if q==p), key='open-project')
         else:
             uploaded = st.file_uploader('Open Excel workbook', type=['xlsx', 'xlsm'])
-            st.caption('Use the original conference workbook. Upload later amendments in Changes.')
+            st.caption('Complete registration details and preferences in the Excel workbook before uploading. Upload later amendments in Changes.')
         with st.expander('Using Google Sheets?'):
             st.write('In Google Sheets, choose File → Download → Microsoft Excel (.xlsx). Then open the downloaded file here.')
 
-if mode == 'Import registrations':
-    st.title('Registration import')
-    render_forms()
-    st.stop()
 if mode == 'Projects & backups':
     st.title('Projects & backups')
     render_projects(ROOT)
@@ -73,6 +70,8 @@ except Exception as exc:
 with st.sidebar:
     st.divider()
     st.markdown('**Saved assignments**')
+    # Once the initial assignments are locked, they become the reference version. Further
+    # changes happen in the Changes tab.
     if locked:
         current = locked
         st.success('Initial assignments locked')
@@ -94,8 +93,11 @@ with st.sidebar:
 try:
     draft = ws.read_draft(conf, current) if current else None
 except Exception as exc:
-    st.error(str(exc)); st.stop()
+    st.error(str(exc))
+    st.stop()
 
+# Include the project and draft in widget keys so that editing one conference does not reuse
+# another conference’s form values.
 key = project.name + '-' + (current.name if current else 'new')
 review = draft.get('requests', []) if draft else ws.proposals(conf)
 review_key = 'review-register-' + key
@@ -210,9 +212,11 @@ with requests_tab:
         st.caption(f'{len(approved)} approved across all rounds. Only requests from initial-round schools apply now.')
         review_ok=True
     except ValueError as exc:
-        st.error(readable_error(exc,rows)); review_ok=False
+        st.error(readable_error(exc,rows))
+        review_ok=False
 
-reservations=[]; pins_ok=True
+reservations=[]
+pins_ok=True
 with assignments_tab:
     st.subheader('Initial assignments')
     if locked:
@@ -241,7 +245,8 @@ with assignments_tab:
                 reservations=ws.make_reservations(conf,draft,edits.to_dict('records'))
                 st.caption(f'{len(reservations)} positions will be pinned on the next run.')
             except ValueError as exc:
-                st.error(str(exc)); pins_ok=False
+                st.error(str(exc))
+                pins_ok=False
         with st.expander('Browse saved assignments by committee or school'):
             st.caption('Read-only view of the saved draft. Make changes in the full assignment table above.')
             a,b=st.columns(2)
@@ -298,7 +303,8 @@ with export_tab:
             confirm = st.checkbox('I have reviewed this saved draft and want to lock its assignments.',key='confirm-'+key)
             if st.button('Lock saved assignments', disabled=dirty or not confirm, key='lock-'+key):
                 try:
-                    ws.approve(project,conf,current); st.rerun()
+                    ws.approve(project,conf,current)
+                    st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
         else:

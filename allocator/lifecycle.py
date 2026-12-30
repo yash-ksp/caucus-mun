@@ -27,6 +27,8 @@ from .request_state import review_rows, active_requests, saved_fields, verify_re
 VERSION = 1
 
 
+# Compare the conference inputs rather than just the name of the file. The name alone tells us
+# very little about whether someone has edited the data.
 def fingerprint(conf):
     """Freeze parsed inputs (including order), not Excel styling or cached formulas."""
     payload = json.dumps(conf.model_dump(mode='json'), sort_keys=True, ensure_ascii=False)
@@ -61,6 +63,8 @@ def inventory(conf):
     return assign_positions(conf, [], {})
 
 
+# The optimizer uses counts. The advisor receives exact positions, so we need to be able to
+# convert the saved list back into counts.
 def counts_from_owners(conf, owners):
     valid = {p.id: p for p in inventory(conf)}
     if not isinstance(owners, dict):
@@ -79,6 +83,8 @@ def assert_preserved(previous, current):
             raise ValueError(f'Simulated lock violated: {pid} ({school})')
 
 
+# This is where counts become named positions. Previously released characters are retained; the
+# remaining ones are assigned from the available inventory.
 def fill_positions(conf, schools, allocation, previous, *, seed=DEFAULT_POSITION_SEED):
     """Reserve exact prior positions before assigning any remaining ones."""
     errors = check_solution(conf, schools, allocation)
@@ -114,6 +120,8 @@ def snapshot_path(state_dir, order, kind):
     return Path(state_dir) / f'round_{order:03d}_{kind}.json'
 
 
+# Saving a new draft and overwriting a released allocation are very different operations. Never
+# do the latter.
 def write_new(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,6 +158,8 @@ def make_snapshot(conf, order, result, previous, *, reservations=None, requests=
             'ties_completed': result.ties_completed, 'total_ties': result.total_ties}}
 
 
+# Do not assume a JSON file is correct just because our own program created it. Check it again
+# when opening it.
 def check_snapshot(conf, data, order, kind, previous):
     if not isinstance(data, dict) or data.get('version') != VERSION or data.get('mode') != 'SIMULATION':
         raise ValueError('Unsupported simulation snapshot')

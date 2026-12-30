@@ -8,6 +8,8 @@ def review_rows(base, previous, supplied):
     Omitted argument carries decisions forward; previously recorded IDs cannot
     disappear silently. Change status to Rejected to retire a request.
     """
+    # No supplied review file means keep the previous decisions. It does not mean that every
+    # school has withdrawn its special requests.
     rows = list(previous if supplied is None else supplied)
     validate_requests(base, rows)
     old = {r['Request ID']: r for r in previous}
@@ -22,6 +24,8 @@ def review_rows(base, previous, supplied):
     return rows
 
 
+# A withdrawn school can still have old requests in the history. They just no longer affect this
+# calculation.
 def active_requests(base, schools, rows):
     names = {r.school for r in schools}
     return [r for r in validate_requests(base, rows) if r.school in names]

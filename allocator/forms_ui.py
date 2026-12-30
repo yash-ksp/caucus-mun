@@ -5,6 +5,8 @@ import streamlit as st
 from .forms_import import convert, csv_template
 
 
+# The import produces an updated workbook for review rather than directly changing a saved
+# allocation.
 def render():
     st.subheader('Import registration responses')
     st.caption('Download Google Forms responses as CSV. Merge them into a copy of your conference workbook. No account connection is needed.')

@@ -47,6 +47,8 @@ def parse_timestamp(text, date_format='US'):
     return value
 
 
+# This reads a downloaded response file; it never needs access to the Google account. The
+# selected date format is used rather than guessing between US and day-first dates.
 def parse_responses(content, *, status='Pending', date_format='US'):
     if status not in ('Pending', 'Confirmed') or date_format not in ('US', 'Day first'):
         raise ValueError('Invalid import settings.')
@@ -85,6 +87,8 @@ def parse_responses(content, *, status='Pending', date_format='US'):
     return records
 
 
+# Ignore administrative status and notes for duplicate detection; those can have changed since
+# the original submission.
 def same_submission(a, b):
     return a.model_dump(exclude={'status','admin_notes'}) == b.model_dump(exclude={'status','admin_notes'})
 
@@ -135,7 +139,8 @@ def convert(filename, workbook, responses, *, status='Pending', date_format='US'
                 raise ValueError('Registration template supports up to 999 registration rows.')
             for i,r in enumerate(added,last+1):
                 for h,v in r.model_dump(by_alias=True).items():
-                    c = sheet.cell(i,columns[h]); c.value = v
+                    c = sheet.cell(i,columns[h])
+                    c.value = v
                     if isinstance(v,str):
                         c.data_type = 's'  # never execute user-supplied formulas
                     elif isinstance(v,datetime):

@@ -25,6 +25,8 @@ def read_reservations(path):
         return records
 
 
+# These are manual pins for individual positions, not new released assignments. They still have
+# to fit all of the conference rules when we recalculate.
 def reservation_owners(conf, schools, prior, records):
     """Check explicit reservations against scope, released positions and local bounds."""
     from .lifecycle import inventory, counts_from_owners

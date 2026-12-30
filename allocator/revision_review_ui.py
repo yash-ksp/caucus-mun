@@ -5,6 +5,8 @@ from .request_review_ui import FIELDS, apply_decision, readiness
 from . import local_revisions as rw
 
 
+# Show the review decisions carried over from the previous allocation alongside any new
+# requests.
 def render(conf, saved, key, active):
     register_key = key+'-review-register'
     version_key = key+'-review-version'
@@ -25,7 +27,8 @@ def render(conf, saved, key, active):
         st.write(selected['Reason'])
         edit = key+'-'+rid+'-'+str(st.session_state.get(version_key,0))
         def choose(col,label,values):
-            opts=['']+list(values); old=selected[label]
+            opts=['']+list(values)
+            old=selected[label]
             return col.selectbox(label,opts,index=opts.index(old) if old in opts else 0,format_func=lambda v:v or 'Select…',key=edit+'-'+label)
         a,b = st.columns(2)
         kind=choose(a,'Target type',['Committee','JCC group','Category'])

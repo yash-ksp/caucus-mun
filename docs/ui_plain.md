@@ -1,4 +1,4 @@
-# Delegate Assignment Tool — interface update
+# CAUCUS — interface update
 
 This update replaces only `app.py`, `.streamlit/config.toml` and `.streamlit/workspace.css`. It is compatible with the local workspace from Phase 16 (revised) and can be installed directly over the first local interface, the dark UI or the violet UI. No Google Cloud integration is required.
 

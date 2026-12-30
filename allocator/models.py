@@ -20,6 +20,8 @@ class InputModel(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+# The capacity column is in people. The positions property converts this to
+# countries/characters, which are what actually get assigned.
 class Committee(InputModel):
     name: str = Field(alias='Committee name', min_length=1)
     category: Category = Field(alias='Category')
@@ -46,6 +48,8 @@ class Committee(InputModel):
         return self
 
 
+# No student names here. We only need the school, the seats they are asking for, and preferences
+# the advisor supplies.
 class Registration(InputModel):
     school: str = Field(alias='School name', min_length=1)
     timestamp: datetime = Field(alias='Registration timestamp')
@@ -104,6 +108,8 @@ class AllocationRound(InputModel):
     lock_on_release: Literal['Yes', 'No'] = Field(alias='Lock on release?')
 
 
+# Keep amendments separate from the original registration. This is especially important once
+# advisors have received their positions.
 class Change(InputModel):
     timestamp: datetime = Field(alias='Request timestamp')
     school: str = Field(alias='School name', min_length=1)

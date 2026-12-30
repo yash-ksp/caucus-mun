@@ -50,6 +50,8 @@ def combined_counts(locked, reserved):
     return dict(out)
 
 
+# Start with simple arithmetic checks. If there are more seats requested than exist, the
+# organizer does not need a long optimization run to find that out.
 def static_findings(conf, schools, *, locked_counts=None, reserved_counts=None):
     """Necessary conditions only. Per-school packing is exact in isolation.
 
@@ -154,6 +156,8 @@ def static_findings(conf, schools, *, locked_counts=None, reserved_counts=None):
     return findings
 
 
+# These extra calculations are for explaining infeasibility, not for producing a partially valid
+# allocation to send to schools.
 def diagnose(conf, schools, *, locked_counts=None, reserved_counts=None, time_limit=10.0):
     """Call only after structural infeasibility is proven; bounded extra work.
 

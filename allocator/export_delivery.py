@@ -9,6 +9,8 @@ from .project_guard import exclusive
 
 
 @exclusive
+# Keep the local-save option in case the browser download fails. It should produce the same
+# package, not run allocation again.
 def save_package(project, filename, data):
     """Save privately within the project, never replacing an existing export."""
     if not re.fullmatch(r'[A-Za-z0-9_-]+\.zip', filename):

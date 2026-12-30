@@ -10,6 +10,8 @@ from .local_workspace import read_input
 METRICS = ('preference','worst_school','diversity','occupancy_balance','quality','legacy_quality','ranked_seat_percent','top_three_seat_percent','first_choice_seat_percent','category_moves')
 
 
+# Compare against the category-fit baseline with the same input. A single run is useful for
+# development but not a general estimate of performance.
 def compare(conf, scope, seconds, repeats):
     schools = optimizer.select_registrations(conf, scope)
     if not schools:
@@ -45,7 +47,9 @@ def main():
     rows=compare(conf,args.scope,args.seconds,args.repeats)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open('x',newline='',encoding='utf-8') as f:
-        writer=csv.DictWriter(f,fieldnames=list(rows[0])); writer.writeheader(); writer.writerows(rows)
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
     for row in rows:
         print(f"{row['method']} | {row['status']} | valid={row['valid']} | quality={row['quality']} | seconds={row['elapsed_seconds']}")
     print(f'Saved {args.output}. Synthetic simultaneous comparisons; no releases or special requests applied.')
