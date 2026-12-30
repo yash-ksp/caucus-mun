@@ -56,6 +56,6 @@ CAUCUS is a local, single-administrator application, not a hosted collaboration 
 
 ## Development credits and license
 
-Designed by Yash Kashyap, drawing on experience organizing Model United Nations conferences. AI-assisted programming was used in implementation, debugging, documentation and testing.
+Designed by Yash Kashyap, drawing on experience organizing Model United Nations conferences.
 
 [MIT License](LICENSE). Third-party dependencies retain their own licenses.
